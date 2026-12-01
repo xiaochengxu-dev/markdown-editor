@@ -57,7 +57,7 @@
 |---|---|---|---|---|
 | 浏览器 / PWA | 无 `window.__XSHELL__`，http(s) | IndexedDB | File System Access / `input webkitdirectory` / 下载导出 | 标签页或独立 PWA 窗口 |
 | XShell 宿主 | 有 `window.__XSHELL__` | 壳的 `fs.own`（`apps/<app_id>/data`） | `fs.dir.pick` 只读导入外部目录；写入只在私有目录 | 无边框（`window.frameless` 获批后） |
-| 本地文件 | `file://` | localStorage 兜底 | 无 File System Access，仅下载 | 标签页 |
+| 本地文件 | `file://` | IndexedDB（不可用时 localStorage） | 无 File System Access，仅下载；PWA / SW 不可用 | 标签页 |
 
 UI 完全一致，只在「状态栏 · 存储」与导入/导出的可用性上降级，并且**失败要响**：
 给出 code 与替代路径，不假装成功。
