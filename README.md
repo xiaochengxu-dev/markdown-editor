@@ -34,6 +34,23 @@
 
 ---
 
+## 界面
+
+| 暗色（默认） | 亮色 |
+|---|---|
+| ![暗色编辑器](docs/screenshots/editor-dark.png) | ![亮色编辑器](docs/screenshots/editor-light.png) |
+
+![公式、Mermaid 与表格在同一篇文档里](docs/screenshots/editor-rich.png)
+
+| XShell 模拟壳（无边框窗口） | 能力自检 |
+|---|---|
+| ![模拟壳](docs/screenshots/xshell-mock.png) | ![host-check](docs/screenshots/host-check.png) |
+
+> 截图都是本机实测（Chrome 158 / headless，见 [docs/验收记录.md](docs/验收记录.md)）。模拟壳是 `?mock=xshell&perms=all`
+> 的浏览器降级环境，用来在没有 Windows 壳的机器上验证同一条代码路径。
+
+---
+
 ## 三种运行形态（同一份代码）
 
 | 形态 | 判定 | 存储 | 文件能力 | 窗口 |

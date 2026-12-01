@@ -7,18 +7,25 @@
 # 升级流程：改下面的版本号 → 跑本脚本 → 本地打开 host-check.html + 编辑一篇含公式/Mermaid 的文档 →
 # 全绿后再提交。CI 不对 vendor/ 做 node --check（第三方产物，语法检查没有意义）。
 #
-# 用法：
-#   pwsh -File tools/sync-vendor.ps1
-#   pwsh -File tools/sync-vendor.ps1 -XuiPath D:\work\xiaozhai-dev-ui -VditorVersion 3.11.3
+# 用法（Windows PowerShell 5.1 与 PowerShell 7 都能跑）：
+#   node 环境里：npm run vendor:sync
+#   直接跑：    powershell -NoProfile -ExecutionPolicy Bypass -File tools/sync-vendor.ps1
+#   换来源：    powershell -File tools/sync-vendor.ps1 -XuiPath D:\work\xiaozhai-dev-ui -VditorVersion 3.11.3
 [CmdletBinding()]
 param(
   [string]$XuiPath = 'D:\work\xiaozhai-dev-ui',
   [string]$VditorVersion = '3.11.3',
-  [string]$NpmPrefix = (Join-Path $PSScriptRoot '..\.tmp-vendor')
+  [string]$NpmPrefix = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Resolve-Path (Join-Path $PSScriptRoot '..')
+
+# PS 5.1 里 $PSScriptRoot 在 param 默认值阶段并不总是可用：
+# 这里先用脚本自身路径兜底，再把默认值补齐，避免「在参数上就炸掉」。
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $NpmPrefix) { $NpmPrefix = Join-Path $scriptDir '..\.tmp-vendor' }
+
+$root = Resolve-Path (Join-Path $scriptDir '..')
 $web = Join-Path $root 'web'
 $vendor = Join-Path $web 'vendor'
 $vditor = Join-Path $vendor 'vditor'
@@ -36,12 +43,9 @@ Copy-Item (Join-Path $XuiPath 'LICENSE') (Join-Path $vendor 'xui\LICENSE') -Forc
 
 Write-Host "[2/4] 安装 vditor@$VditorVersion 到 $NpmPrefix" -ForegroundColor Cyan
 $null = New-Item -ItemType Directory -Force $NpmPrefix
-Push-Location $NpmPrefix
-try {
-  npm install "vditor@$VditorVersion" --no-audit --no-fund --silent 2>&1 | Out-Null
-} finally {
-  Pop-Location
-}
+# 用 --prefix 显式指定安装根：不要 Push-Location 到子目录再 npm install，
+# 那会往上找到仓库根的 package.json，把依赖装进仓库并改坏 package.json。
+npm install --prefix "$NpmPrefix" "vditor@$VditorVersion" --no-audit --no-fund --no-save 2>&1 | Out-Null
 $src = Join-Path $NpmPrefix 'node_modules\vditor\dist'
 if (-not (Test-Path (Join-Path $src 'index.min.js'))) { throw "vditor 安装失败：$src 里没有 index.min.js" }
 

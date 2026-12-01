@@ -505,3 +505,13 @@
     padding: var(--s-4) var(--s-3) 30vh;
   }
 }
+/* Vditor 会在 IR 的标题左侧用 :before 画出 H1/H2 之类的块类型标签。
+ * 对写作界面来说它太吵：平时藏起来，悬停到该标题时再以低透明度出现。 */
+#vditor .vditor-ir .vditor-reset > :is(h1, h2, h3, h4, h5, h6)::before {
+  opacity: 0;
+  transition: opacity var(--d-fast) var(--ease);
+}
+
+#vditor .vditor-ir .vditor-reset > :is(h1, h2, h3, h4, h5, h6):hover::before {
+  opacity: 0.55;
+}
