@@ -65,9 +65,20 @@ const REQUIRED = [
   "web/vendor/vditor/dist/js/icons/ant.js",
 ];
 
-/** index.html 必须引用的样式与脚本（顺序不校验，只校验「有没有引」）。 */
+/**
+ * index.html 必须引用的样式与脚本（顺序不校验，只校验「有没有引」）。
+ *
+ * XUI 是平铺引用的（tokens → reset → motion → layout → components → responsive），
+ * 刻意不再走 vendor/xui/css/xui.css 的 @import：那会多一个串行往返。
+ * 门禁因此盯着这 6 个文件，而不是那个只含 @import 的入口文件。
+ */
 const EXPECTED_STYLES = [
-  "./vendor/xui/css/xui.css",
+  "./vendor/xui/css/tokens.css",
+  "./vendor/xui/css/reset.css",
+  "./vendor/xui/css/motion.css",
+  "./vendor/xui/css/layout.css",
+  "./vendor/xui/css/components.css",
+  "./vendor/xui/css/responsive.css",
   "./vendor/vditor/dist/index.css",
   "./css/app.css",
   "./css/editor.css",

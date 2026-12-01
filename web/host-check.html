@@ -13,7 +13,14 @@
 <title>能力自检 · 墨匣 XNote</title>
 
 <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
-<link rel="stylesheet" href="./vendor/xui/css/xui.css" />
+<!-- 与 index.html 同口径：XUI 样式平铺，避免 xui.css 的 @import 串行往返。
+     顺序与 vendor/xui/css/xui.css 的 @import 顺序一致。 -->
+<link rel="stylesheet" href="./vendor/xui/css/tokens.css" />
+<link rel="stylesheet" href="./vendor/xui/css/reset.css" />
+<link rel="stylesheet" href="./vendor/xui/css/motion.css" />
+<link rel="stylesheet" href="./vendor/xui/css/layout.css" />
+<link rel="stylesheet" href="./vendor/xui/css/components.css" />
+<link rel="stylesheet" href="./vendor/xui/css/responsive.css" />
 <link rel="stylesheet" href="./css/app.css" />
 
 <style>

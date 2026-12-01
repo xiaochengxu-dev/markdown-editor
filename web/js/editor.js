@@ -90,12 +90,16 @@
     return re.test(String(md || ""));
   }
 
+  function needsMermaid(md) {
+    return hasFence(md, "mermaid");
+  }
+
   /**
-   * 按正文实际需要加载资源；返回 Promise，失败时抛错（由调用方决定怎么提示）。
-   * 依赖是有顺序的：mhchem 扩展必须等 katex 就绪（否则读不到 katex.__defineMacro），
-   * third-languages 必须等 hljs 就绪（否则顶层就调 hljs.registerLanguage）。
+   * 打开文档前必须就绪的资源（不含 Mermaid：3.4MB，等它会让首屏白等）。
+   * 依赖是有顺序的：mhchem 必须等 katex（否则读不到 katex.__defineMacro），
+   * third-languages 必须等 hljs（否则顶层就调 hljs.registerLanguage）。
    */
-  function ensureAssets(md) {
+  function ensureCritical(md) {
     var text = String(md || "");
     var tasks = [Promise.all([ASSETS.lute, ASSETS.i18n, ASSETS.icons].map(loadAsset))];
     if (hasFence(text)) {
@@ -104,8 +108,15 @@
     if (/\$[^$\n]+\$/.test(text)) {
       tasks.push(loadAsset(ASSETS.katex).then(function () { return loadAsset(ASSETS.mhchem); }));
     }
-    if (hasFence(text, "mermaid")) tasks.push(loadAsset(ASSETS.mermaid));
     return Promise.all(tasks);
+  }
+
+  /** 全部资源（含 Mermaid）；内部按需加载，可重复调用。 */
+  function ensureAssets(md) {
+    return ensureCritical(md).then(function () {
+      if (needsMermaid(md)) return loadAsset(ASSETS.mermaid);
+      return true;
+    });
   }
 
   function isLoaded() {
@@ -434,6 +445,8 @@
   global.XMarkEditor = Object.freeze({
     CDN: CDN,
     ensureAssets: ensureAssets,
+    ensureCritical: ensureCritical,
+    needsMermaid: needsMermaid,
     isLoaded: isLoaded,
     mount: mount,
     isReady: isReady,

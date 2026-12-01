@@ -31,7 +31,20 @@
 })();
 </script>
 
-<link rel="stylesheet" href="./vendor/xui/css/xui.css" />
+<!-- 浏览器一启动就要用 3.5MB 的 lute（Vditor 的 Markdown 内核），而它是运行期由
+     js/editor.js 插进去的：不 preload 就得等 HTML/CSS/JS 全部解析完才开始下载。
+     这里提前到 HTML 解析阶段，和样式脚本并行抢隧道。 -->
+<link rel="preload" as="script" href="./vendor/vditor/dist/js/lute/lute.min.js" />
+
+<!-- XUI 样式平铺而不是 xui.css + @import：@import 必须等 xui.css 回来才知道还要下哪几个文件，
+     白搭一个串行往返（弱网 1 个 RTT），平铺后 6 个请求在 h2 上并行。
+     顺序与 vendor/xui/css/xui.css 里的 @import 顺序严格一致，级联结果不变。 -->
+<link rel="stylesheet" href="./vendor/xui/css/tokens.css" />
+<link rel="stylesheet" href="./vendor/xui/css/reset.css" />
+<link rel="stylesheet" href="./vendor/xui/css/motion.css" />
+<link rel="stylesheet" href="./vendor/xui/css/layout.css" />
+<link rel="stylesheet" href="./vendor/xui/css/components.css" />
+<link rel="stylesheet" href="./vendor/xui/css/responsive.css" />
 <link rel="stylesheet" href="./vendor/vditor/dist/index.css" />
 <link rel="stylesheet" href="./css/app.css" />
 <link rel="stylesheet" href="./css/editor.css" />

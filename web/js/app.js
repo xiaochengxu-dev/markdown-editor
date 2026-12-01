@@ -475,7 +475,7 @@
       return;
     }
     try {
-      await global.XMarkEditor.ensureAssets(content);
+      await global.XMarkEditor.ensureCritical(content);
     } catch (err) {
       global.XUI.ui.toast("编辑器资源加载失败：" + (err.message || err) + "（离线首次打开需要先联网加载一次）", {
         type: "error",
@@ -500,6 +500,14 @@
     }
     paintStorage();
     global.XMarkStore.setLastOpen(id).catch(function () { /* 忽略 */ });
+    // Mermaid 3.4MB：先让编辑器可用，再在后台补图；只有用户还没动过正文时才重渲染
+    if (global.XMarkEditor.needsMermaid && global.XMarkEditor.needsMermaid(content)) {
+      global.XMarkEditor.ensureAssets(content).then(function () {
+        if (state.doc && state.doc.id === id && !state.dirty && !options.silentMermaid) {
+          global.XMarkEditor.setValue(state.content);
+        }
+      }).catch(function () { /* 没加载成功就保留代码块，下次编辑会再试 */ });
+    }
     closeFind(true);
     if (!options.silent) {
       setTimeout(function () { global.XMarkEditor.focus(); }, 30);
@@ -1919,12 +1927,18 @@
     paintHost();
     try {
       await global.XMarkStore.ready;
+      // host.ready 里的 sys.info 是异步的：启动早期画的「浏览器 / 窗口托管 / 未知版本」必须在这里纠正，
+      // 否则壳里会一直显示错误的运行环境文案。
+      paintHost();
+      paintStorage();
       state.settings = global.XMarkStore.settings;
       setupLibrary();
       bindOutlineClicks();
       bindEvents();
       setupFrameless();
       await restoreSession();
+      paintHost();
+      paintStorage();
       if (!state.settings.ui.sidebar) {
         $("sidebar").classList.add("is-hidden");
         $("btnSidebar").setAttribute("aria-pressed", "false");

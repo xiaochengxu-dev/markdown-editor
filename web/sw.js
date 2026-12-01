@@ -3,20 +3,36 @@
  * 这是一个没有构建步骤的多页面静态站（index / host-check / offline），
  * 所以缓存策略全部围绕 build-id 设计，不依赖任何构建产物哈希：
  *
- *   导航 HTML          network-first（4s 超时）→ 本页缓存 → index.html → offline.html
- *   css/js/图标/清单    stale-while-revalidate：先给缓存，后台换新，下次打开就是新版
+ *   导航 HTML          缓存优先 + 后台换新（stale-while-revalidate）
+ *                      命中就返回（秒开），同时后台取一份新 HTML 写回缓存；
+ *                      没命中（本版本第一次打开 / 新装）才等网络，上限 4s 再退回退链
+ *   css/js/图标/清单   缓存优先（cache-first，不回源）：缓存名里已经带了 build-id，
+ *                      同一版本内文件不可能变，回源只会浪费带宽与 CacheStorage 写入
  *   vditor 大资源       katex / mermaid / highlight 首次用到才进运行时缓存（单独缓存名，上限宽松）
  *   /sw.js             不拦截，更新交给浏览器
  *   /build.json        不拦截：发布版本探针必须每次打到网络，否则「有新版本」永远读到旧 build-id
  *
- * 为什么导航选「网络优先」，而音匣 XPlayer（项目里的姊妹应用）是「缓存优先」？
- *   XNote 的 HTML 是版本协商的入口：页面里的 <meta name="build-id"> 要和 /build.json 比对，
- *   如果先给缓存，一次会话里都拿不到新 build-id，「发布了、提示刷新」就会整体迟到。
- *   代价是每次打开要等一次网络往返（本地/内网通常几十毫秒，弱网最多等到 4s 超时再回缓存）。
- *   静态资源不需要这个新鲜度保证（文件名不带哈希、内容随 build-id 一起换），
- *   所以让它们走 stale-while-revalidate：秒开，后台悄悄换新。
- *   反过来，若把 HTML 也做成缓存优先，弱网下「打开」确实更快，
- *   但用户会连续几天看到旧页面，发布流水线的心跳就失灵了——这才是本项目更怕的问题。
+ * 为什么导航从「网络优先」改成「缓存优先 + 后台换新」？
+ *   网络优先的代价是每一次打开都要先交一次完整往返（本机 ~50ms，4G 200–400ms，弱网最多吃满 4s），
+ *   用户看到的是「装了 PWA 还是要等一下」。而「会不会一直看到旧页面」这个问题，
+ *   现在由 build-id 探针独立回答：js/pwa.js 每 60s + 窗口聚焦 + 标签页重新可见时取
+ *   /build.json（服务端 no-store、本 SW 不拦截）与页面 <meta name="build-id"> 比对，
+ *   不一致就提示/倒计时刷新。也就是说：HTML 的「新鲜度」不再由导航策略承担，
+ *   导航可以放心先把手上这一版画出来。
+ *   唯一的代价是「发布会话里的第一次打开」会先画出上一版 HTML，然后在几十毫秒后
+ *   由探针发现新版本、走一次刷新——这条路径本来就是设计里有的（见 js/pwa.js 的
+ *   reloadForBuild 与 sessionStorage 防抖）。
+ *
+ * 为什么静态资源从 SWR 改成纯缓存优先？
+ *   SWR 每次请求都会在后台回源，而文件名不带哈希、服务端统一 no-cache，
+ *   于是每次导航都会产生约 30 个条件请求，并把最大那几个文件（lute 解码后 3.5MB）
+ *   重新写进 CacheStorage —— 而缓存名里已经有 build-id 了，这轮回源在同一个版本内
+ *   不可能拿回任何新字节。版本切换由 VERSION 变名 + 旧缓存清理完成，不需要逐文件回源。
+ *
+ * 本地开发例外（DEV）：
+ *   tools/serve.mjs 下 VERSION 恒为占位值、文件却随时在改，纯缓存优先会让「改完刷不出来」。
+ *   所以 localhost / 127.0.0.1 / [::1] 仍然走「导航网络优先 + 资源 SWR」——
+ *   线上不跑这条分支，本地保持改完就能看到。
  *
  * VERSION 由发布流水线（webhook.xiaozhai.dev）整行替换成 build-id，每次发布都换缓存名，
  * 旧的 activate 时清掉。本地手工改时保持递增即可。**这一行是流水线的替换锚点，不要合并到别的行。**
@@ -27,13 +43,20 @@
 
 const VERSION = "v1";
 
+/* 本地开发分流：serve.mjs 的 VERSION 是占位值，不能吃纯缓存优先。 */
+const DEV = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)$/.test(self.location.hostname);
+
 const CACHE_PREFIX = "xnote-";
 const SHELL_CACHE = CACHE_PREFIX + "shell-" + VERSION;
 const STATIC_CACHE = CACHE_PREFIX + "static-" + VERSION;
 const RUNTIME_CACHE = CACHE_PREFIX + "runtime-" + VERSION;
 
-/* 导航的网络等待上限：超过就回缓存。宁可吃一次 4s，也不要让「打开」无限转圈。 */
+/* 导航的用户等待上限（本版本首次打开才用得上）：超过就回退缓存，宁可吃一次 4s 也不无限转圈。 */
 const NAV_TIMEOUT = 4000;
+/* 后台换新的上限：没人在等它，但不能挂死，否则 waitUntil 会拖住 worker 生命周期。 */
+const REFRESH_TIMEOUT = 20000;
+/* 预缓存并发：40 个文件一次性打满会占满隧道带宽，和页面正在加载的编辑器资源抢通道。 */
+const PRECACHE_CONCURRENCY = 4;
 /* 静态资源上限：本地静态站的 css/js/图标总量远小于这个数，留余量给未来的字体与截图。 */
 const STATIC_MAX_ENTRIES = 240;
 /* vditor 的 katex(含字体)/mermaid/highlight 体积大、语言与主题子文件多，
@@ -132,34 +155,44 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.endsWith("/build.json")) return;
 
   if (req.mode === "navigate") {
-    event.respondWith(navigate(req));
+    event.respondWith(DEV ? navigateNetworkFirst(req) : navigateCacheFirst(req, event));
     return;
   }
   if (VENDOR_EXTRAS_RE.test(url.pathname)) {
-    event.respondWith(staleWhileRevalidate(req, event, RUNTIME_CACHE, RUNTIME_MAX_ENTRIES));
+    event.respondWith(serveAsset(req, event, RUNTIME_CACHE, RUNTIME_MAX_ENTRIES));
     return;
   }
   if (ASSET_RE.test(url.pathname)) {
-    event.respondWith(staleWhileRevalidate(req, event, STATIC_CACHE, STATIC_MAX_ENTRIES));
+    event.respondWith(serveAsset(req, event, STATIC_CACHE, STATIC_MAX_ENTRIES));
   }
 });
 
 /* ---------------- 应用壳 ---------------- */
 
+/**
+ * 预缓存：`cache: "no-cache"` 用条件请求，而不是 `reload`。
+ *
+ * 每次发布都会换 VERSION → 换缓存名 → 全部 40 个文件重装。用 `reload` 会把 899KB
+ * （其中 lute 一项 594KB）在每个客户端上重下一遍，即使这些文件一个字节都没变。
+ * `no-cache` 会带上 If-None-Match，文件没变时服务端回 304，浏览器从 HTTP 缓存
+ * 直接合成 200，走不出隧道流量；真变了才传输。最坏情况退化成 `reload`，不会更差。
+ */
 async function precache() {
   const cache = await caches.open(SHELL_CACHE);
-  await Promise.all(
-    CORE.map(async (url) => {
+  const queue = CORE.slice();
+  async function worker() {
+    while (queue.length) {
+      const url = queue.shift();
       try {
-        // cache: "reload" 绕过 HTTP 缓存，确保装进去的是这一版真实字节
-        const res = await fetch(new Request(url, { cache: "reload" }));
+        const res = await fetch(new Request(url, { cache: "no-cache" }));
         if (res && res.ok) await cache.put(url, res);
       } catch (err) {
         /* 单个资源失败不阻断全部：宁可少一个图标，也不要整站没有 SW。
          * 真缺了关键文件时，导航兜底会退到 offline.html，用户看到的是「离线」而不是白屏。 */
       }
-    }),
-  );
+    }
+  }
+  await Promise.all(Array.from({ length: PRECACHE_CONCURRENCY }, worker));
 }
 
 function fetchWithTimeout(req, timeoutMs) {
@@ -168,38 +201,82 @@ function fetchWithTimeout(req, timeoutMs) {
   return fetch(req, { signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-/* ---------------- 策略 ---------------- */
+/* ---------------- 导航策略 ---------------- */
+
+/** 「去查询串」的键：?new=1 这类入口只是页面参数，不该各存一份 HTML。 */
+function pageKey(url) {
+  return url.origin + url.pathname;
+}
 
 /**
- * 导航：网络优先（4s 超时）→ 本页缓存 → index.html → offline.html。
+ * 线上导航：缓存优先 + 后台换新。
  *
- * 为什么不是缓存优先：见文件头的取舍说明。要点是 HTML 承载 build-id，
- * 它必须是「这一版」的；而静态资源可以慢一拍。
- * 离线时最坏情况是等满 4s 再回缓存，这个代价由 NAV_TIMEOUT 封顶。
+ * 命中缓存立刻返回（首帧不等网络），同时用 waitUntil 在后台取一份新的写回缓存。
+ * 后台换新顺手把 build-id 也换进缓存：新版本第一次打开拿到的虽然是旧页面，
+ * 但下一次导航（以及 js/pwa.js 触发的刷新）就会落到新 HTML 上。
  */
-async function navigate(req) {
+async function navigateCacheFirst(req, event) {
   const cache = await caches.open(SHELL_CACHE);
   const url = new URL(req.url);
+  const key = pageKey(url);
+  const cached = (await cache.match(key)) || (await cache.match(req, { ignoreSearch: true }));
 
-  const network = fetchWithTimeout(req, NAV_TIMEOUT)
-    .then(async (res) => {
-      if (res && res.ok && res.type === "basic") {
-        // 用「去查询串」的键存：?new=1 这类入口只是页面参数，不该各存一份 HTML
-        await cache.put(url.origin + url.pathname, res.clone());
-        // 根路径顺带刷新 ./index.html：离线兜底与首页保持同一份
-        if (url.pathname === "/") {
-          await cache.put("./index.html", res.clone());
-        }
-      }
-      return res;
-    })
-    .catch(() => null);
+  const refresh = refreshShell(cache, req, url, key);
 
-  const fresh = await network;
-  if (fresh) return fresh;
+  if (cached) {
+    // 后台更新不能随响应返回而中断，交给 waitUntil 续命
+    if (event && typeof event.waitUntil === "function") event.waitUntil(refresh);
+    return cached;
+  }
 
+  // 本版本第一次打开（或全新安装）：这时候必须等网络，用 NAV_TIMEOUT 封顶
+  const res = await Promise.race([refresh, delay(NAV_TIMEOUT)]);
+  if (res) return res;
+
+  // 超时了也要让后台那份请求写完缓存，下一次导航才不用再等
+  if (event && typeof event.waitUntil === "function") {
+    event.waitUntil(refresh.then(() => undefined));
+  }
+  return offlineFallback(cache, req, url);
+}
+
+/** 等到超时就返回 null：`Promise.race` 用它给「等网络」封顶。 */
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(() => resolve(null), ms));
+}
+
+/**
+ * 本地开发导航：网络优先（4s 超时）→ 本页缓存 → index.html → offline.html。
+ * 线上不走这条；留着是为了 `node tools/serve.mjs` 下改完 HTML 刷新就能看到。
+ */
+async function navigateNetworkFirst(req) {
+  const cache = await caches.open(SHELL_CACHE);
+  const url = new URL(req.url);
+  const res = await refreshShell(cache, req, url, pageKey(url), NAV_TIMEOUT);
+  if (res) return res;
+  return offlineFallback(cache, req, url);
+}
+
+/**
+ * 取一份新 HTML 并写回缓存；失败返回 null（调用方决定回退到缓存还是离线页）。
+ * 成功时把根路径顺带同步到 ./index.html，离线兜底与首页保持同一份。
+ */
+async function refreshShell(cache, req, url, key, timeoutMs) {
+  try {
+    const res = timeoutMs ? await fetchWithTimeout(req, timeoutMs) : await fetchWithTimeout(req, REFRESH_TIMEOUT);
+    if (res && res.ok && res.type === "basic") {
+      await cache.put(key, res.clone());
+      if (url.pathname === "/") await cache.put("./index.html", res.clone());
+    }
+    return res;
+  } catch (err) {
+    return null;
+  }
+}
+
+async function offlineFallback(cache, req, url) {
   const hit =
-    (await cache.match(url.origin + url.pathname)) ||
+    (await cache.match(pageKey(url))) ||
     (await cache.match(req, { ignoreSearch: true }));
   if (hit) return hit;
 
@@ -215,19 +292,50 @@ async function navigate(req) {
   });
 }
 
+/* ---------------- 静态资源策略 ---------------- */
+
 /**
- * 静态资源：stale-while-revalidate（先给缓存，后台换新）。
+ * 线上静态资源：缓存优先，命中就不再回源。
+ *
+ * 依据是缓存名里的 VERSION = build-id：同一版本内服务端文件不会变，回源只能拿回 304，
+ * 却要付出「约 30 个请求 + 把几 MB 解码后内容重写进 CacheStorage」的代价。
+ * 版本一变，activate 清掉旧缓存，自然全部重新取。
  *
  * 命中不了本策略的缓存时会回落到壳缓存：安装期预缓存的 css/js 先落在 SHELL_CACHE 里，
  * 而 STATIC_CACHE 要等第一次真实请求才填。不回落到壳缓存的话，
  * 「装完第一次就断网」会出现 index.html 打得开、样式脚本全丢的假离线。
  */
+async function serveAsset(req, event, cacheName, maxEntries) {
+  return DEV
+    ? staleWhileRevalidate(req, event, cacheName, maxEntries)
+    : cacheFirst(req, cacheName, maxEntries);
+}
+
+async function cacheFirst(req, cacheName, maxEntries) {
+  const cache = await caches.open(cacheName);
+  const hit = await lookup(cache, cacheName, req);
+  if (hit) return hit;
+
+  const res = await fetch(req).catch(() => null);
+  if (res && res.ok && res.type === "basic") {
+    await cache.put(req, res.clone());
+    await prune(cache, maxEntries);
+  }
+  if (res) return res;
+
+  return new Response("离线且没有缓存", {
+    status: 504,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
+/**
+ * 本地开发用：stale-while-revalidate（先给缓存，后台换新）。
+ * 线上不用它——见文件头「为什么静态资源从 SWR 改成纯缓存优先」。
+ */
 async function staleWhileRevalidate(req, event, cacheName, maxEntries) {
   const cache = await caches.open(cacheName);
-  let cached = await cache.match(req, { ignoreSearch: true });
-  if (!cached && cacheName !== SHELL_CACHE) {
-    cached = await matchIn([SHELL_CACHE], req);
-  }
+  const cached = await lookup(cache, cacheName, req);
 
   const network = fetch(req)
     .then(async (res) => {
@@ -254,6 +362,14 @@ async function staleWhileRevalidate(req, event, cacheName, maxEntries) {
     status: 504,
     headers: { "content-type": "text/plain; charset=utf-8" },
   });
+}
+
+/** 先查自己的缓存，再回落到壳缓存（安装期预缓存的 css/js 在那边）。 */
+async function lookup(cache, cacheName, req) {
+  const hit = await cache.match(req, { ignoreSearch: true });
+  if (hit) return hit;
+  if (cacheName === SHELL_CACHE) return null;
+  return matchIn([SHELL_CACHE], req);
 }
 
 async function matchIn(cacheNames, req) {

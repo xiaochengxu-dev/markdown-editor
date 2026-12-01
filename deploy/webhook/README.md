@@ -20,9 +20,14 @@ git push origin main
       3 注入 build-id          node scripts/inject-build-id.mjs
       4 备份线上版本           ~/webhook/state/backups/markdown-editor-<时间>.tar.gz（留 10 份）
       5 原子 rsync             web/ → ~/zhai-demo/nginx/html/markdown-editor/（--delete）
-      6 同步 vhost             内容变了才 install + nginx -t/reload
-      7 线上自校验             build.json / sw.js VERSION / 首页 meta / manifest / host-check
+      6 预压缩文本             .gz（有 brotli CLI 时再加 .br），随 rsync 每轮重建
+      7 同步 vhost             生成到临时文件 → cmp 不同才 install；nginx -t 不过就回滚
+      8 线上自校验             build.json / sw.js VERSION / 首页 meta / manifest / host-check / gzip 生效
 ```
+
+> 注意第 6、7 步是**流水线这一侧**的能力：只 push 应用仓库不会让 `~/webhook/projects/markdown-editor.sh`
+> 发生变化。要让「预压缩 + 按容器能力追加 brotli + nginx -t 回滚」生效，必须按 §2.3 把本目录的脚本
+> 重新 `scp` 到 mf01（没有它时，vhost 里的 `gzip_static` 找不到 `.gz` 会自动回落到实时 gzip，不会坏）。
 
 任何一步失败 → 作业标红，**线上保持上一次成功发布的状态**（第 5 步之后的失败除外：
 静态文件已换，但自校验会把问题报出来，回滚方式见 §5）。

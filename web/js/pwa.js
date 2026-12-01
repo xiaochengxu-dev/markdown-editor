@@ -193,7 +193,15 @@
       reloading = true;
       global.location.reload();
     });
-    var timer = global.setTimeout(function () {
+    // 等应用真正可用之后再装 Service Worker：首次打开时 10MB 预缓存会和编辑器资源抢带宽/代理，
+    // 让人误以为「打开很慢」。先给用户界面，再在后台离线化。
+    var started = false;
+    var waitAppReady = global.setInterval(function () {
+      var app = document.getElementById("app");
+      if (!app || app.getAttribute("data-ready") !== "1") return;
+      global.clearInterval(waitAppReady);
+      if (started) return;
+      started = true;
       global.navigator.serviceWorker.register("sw.js", { scope: "./", updateViaCache: "none" }).then(function (reg) {
         state.registered = true;
         emit();
@@ -208,14 +216,14 @@
       }).catch(function (err) {
         global.console.warn("[pwa] Service Worker 注册失败：", err);
       });
-    }, 1200);
+    }, 600);
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState !== "visible") return;
       global.navigator.serviceWorker.getRegistration().then(function (reg) {
         if (reg) reg.update();
       }).catch(function () {});
     });
-    global.addEventListener("pagehide", function () { global.clearTimeout(timer); });
+    global.addEventListener("pagehide", function () { global.clearInterval(waitAppReady); });
   }
 
   /* ---------------- build-id：发布后自动换到新版 ---------------- */

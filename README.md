@@ -144,6 +144,7 @@ web/                        站点本体（线上就是它，原样 rsync）
 docs/                      产品与架构 · XShell 接入 · 发布与运维 · 验收清单 · 参考与取舍
 deploy/
   xiaozhai/90-markdown-editor.conf   nginx vhost（唯一真源）
+  xiaozhai/brotli.conf               容器编了 ngx_brotli 时由流水线插进 vhost 的片段
   webhook/markdown-editor.sh         发布流水线（安装到 webhook 仓库 projects/）
   webhook/README.md                  注册/安装/回滚步骤
 scripts/                   check.mjs · verify.mjs · inject-build-id.mjs（零依赖 Node）
@@ -201,11 +202,15 @@ git push origin main
       同步仓库 → 门禁（node scripts/check.mjs && node scripts/verify.mjs）
       → 注入 build-id（build.json / sw.js VERSION / 页面 meta）
       → rsync 到 ~/zhai-demo/nginx/html/markdown-editor
-      → vhost 有变化才 nginx -t/reload → 线上 curl 自校验
+      → 预压缩文本资源（.gz / 可选 .br）
+      → vhost 有变化才 nginx -t/reload（t 不过就回滚）→ 线上 curl 自校验
 ```
 
 - 缓存口径：HTML / SW / manifest / build.json / 静态资源全部 `no-cache`，`build.json` 是 `no-store`；
   版本切换靠 build-id（`20261201T031858Z-16d9e0c` 形式），不靠文件名哈希。
+  「不重复下载」由站内 SW 保证：同一个 build-id 内导航缓存优先、资源不回源，换版本才整体重取。
+- 压缩口径：发布时预压缩 + nginx `gzip_static` 直出（省掉每请求的实时压缩）；
+  brotli 取决于容器是否编了 `ngx_brotli`，流水线会按能力追加。
 - 发布门禁与本地 `npm test` 是同一条命令；门禁不过就不发布，线上保持上一次成功版本。
 - 注册、密钥、回滚、排障：[deploy/webhook/README.md](deploy/webhook/README.md) 与
   [docs/发布与运维.md](docs/发布与运维.md)。
@@ -214,7 +219,9 @@ git push origin main
 
 ## 已知边界
 
-- **已上线，但没有 CDN 之外的缓存层**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希。
+- **已上线，也没有 CDN**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希；
+  边缘只到香港 nginx（TLS 1.3 + HTTP/2，**没有 HTTP/3**、没有边缘缓存）。协议细节与「为什么先不做 HTTP/3」
+  见 [docs/发布与运维.md](docs/发布与运维.md) §11。
 - **无账号/云同步**：v1 不做多设备同步；跨设备靠导出/复制 `docs/`。后续若做，独立项目（WebDAV/对象存储）。
 - **无协作**：同一浏览器多标签用 `BroadcastChannel` 提示并发，最后写入为准；不做合并。
 - **离线取决于 SW**：壳不落地资源；清掉 WebView2 分区或换设备后需要联网重新预缓存。
