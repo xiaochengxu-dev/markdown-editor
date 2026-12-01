@@ -1454,7 +1454,10 @@
     var autosaveEl = body.querySelector("#setAutosave");
     if (autosaveEl) {
       autosaveEl.addEventListener("change", function () {
+        // store.saveSettings 会同步更新内存里的 settings；立刻同步到 app state，
+        // 让新间隔影响下一次 scheduleSave，而不是等到重载才生效。
         global.XMarkStore.saveSettings({ editor: { autosaveMs: Number(autosaveEl.value) } }).catch(function () {});
+        state.settings = global.XMarkStore.settings;
         global.XUI.ui.toast("自动保存间隔已改为 " + (Number(autosaveEl.value) / 1000) + " 秒", { type: "info" });
       });
     }

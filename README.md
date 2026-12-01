@@ -13,6 +13,7 @@
 - 设计真源：[docs/产品与架构.md](docs/产品与架构.md)（实现偏离必须回写它的「实现偏差登记」）
 - 壳接入细节：[docs/XShell接入.md](docs/XShell接入.md)
 - 发布与运维：[docs/发布与运维.md](docs/发布与运维.md)
+- 用户故事与覆盖矩阵：[docs/用户故事.md](docs/用户故事.md)
 - 验收：[docs/验收清单.md](docs/验收清单.md)
 - 参考与取舍：[docs/参考与取舍.md](docs/参考与取舍.md)
 
@@ -95,6 +96,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run check` | `node --check` 语法门禁（`web/js/**`、`web/sw.js`、`tools/serve.mjs`、`scripts/*.mjs`） |
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
+| `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
 | `npm run vendor:sync` | 从参考仓库同步 XUI / Vditor 到 `web/vendor/`（Windows PowerShell 5.1+ / PowerShell 7 均可） |
 | `npm run icons` | 由 `web/icons/icon.svg` 生成全部栅格图标（System.Drawing，脚本兼容 5.1 与 7） |
 
