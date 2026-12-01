@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-skin="amber" data-density="default" data-motion="full">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<meta name="theme-color" content="#0B0C0E" />
+<!-- 发布流水线会把这个占位符换成真实 build-id；自检页也要能自证版本 -->
+<meta name="build-id" content="__BUILD_ID__" />
+<meta name="xnote-version" content="0.1.0" />
+<meta name="robots" content="noindex" />
+<meta name="description" content="墨匣 XNote 能力自检：逐项探测宿主信息、私有目录读写、外部目录只读导入、剪贴板、通知、无边框窗口与 PWA 离线面。" />
+<title>能力自检 · 墨匣 XNote</title>
+
+<link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="./vendor/xui/css/xui.css" />
+<link rel="stylesheet" href="./css/app.css" />
+
+<style>
+  /* 只补自检页的排版差异：颜色 / 间距 / 圆角 / 字号一律取 XUI 令牌，不写死。
+     与主应用同源：暗色默认，data-theme/light 时整页跟着走，皮肤与密度也一起联动。 */
+  .hc-shell { height: 100vh; height: 100dvh; }
+  .hc-shell [hidden] { display: none !important; }
+
+  .hc-back { text-decoration: none; white-space: nowrap; }
+  .hc-env-badge { white-space: nowrap; }
+  .hc-env-badge[data-kind="xshell"] { color: var(--accent-on-soft); border-color: var(--accent-ring); background: var(--accent-soft); }
+  .hc-env-badge[data-kind="browser"] { color: var(--info); border-color: var(--info); background: var(--info-soft); }
+  .hc-env-badge[data-kind="file"] { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+
+  .hc-main { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--s-5) var(--s-6) var(--s-7); }
+  .hc-inner { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--s-4); }
+
+  /* 环境概要 */
+  .hc-hero { padding: var(--s-5); gap: var(--s-4); }
+  .hc-title { margin: 0; font-size: var(--t-h1-size); line-height: var(--t-h1-lh); font-weight: var(--t-weight-semibold); letter-spacing: 0.01em; }
+  .hc-sub { margin: var(--s-1-5) 0 0; max-width: 72ch; color: var(--text-2); font-size: var(--t-small-size); line-height: 1.75; }
+  .hc-sub code, .hc-notes code { font-family: var(--font-mono); font-size: 0.94em; color: var(--text-1); background: var(--surface-code); border: 1px solid var(--line); border-radius: var(--r-xs); padding: 0 4px; }
+
+  .hc-kv-grid { display: grid; gap: var(--s-2); grid-template-columns: repeat(auto-fit, minmax(184px, 1fr)); }
+  .hc-kv { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: var(--s-2) var(--s-3); border: 1px solid var(--line-subtle); border-radius: var(--r-sm); background: var(--bg-base); }
+  .hc-kv-key { font-size: var(--t-micro-size); color: var(--text-3); letter-spacing: 0.04em; }
+  .hc-kv-val { font-size: var(--t-caption-size); color: var(--text-1); overflow-wrap: anywhere; }
+  .hc-kv-val.is-mono { font-family: var(--font-mono); }
+
+  .hc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+  .hc-actions-hint { font-size: var(--t-caption-size); color: var(--text-3); }
+  .hc-actions-hint[data-tone="ok"] { color: var(--success); }
+  .hc-actions-hint[data-tone="warn"] { color: var(--warn); }
+  .hc-actions-hint[data-tone="err"] { color: var(--danger); }
+
+  /* 能力清单 */
+  .hc-caps-card { padding: var(--s-4) var(--s-5); gap: var(--s-2); }
+  .hc-caps-head { display: flex; align-items: baseline; gap: var(--s-2); }
+  .hc-caps-title { margin: 0; font-size: var(--t-h2-size); line-height: var(--t-h2-lh); font-weight: var(--t-weight-semibold); }
+  .hc-caps-meta { color: var(--text-3); font-size: var(--t-caption-size); font-variant-numeric: tabular-nums; }
+  .hc-caps { display: flex; flex-wrap: wrap; gap: var(--s-1-5); }
+  .hc-cap { display: inline-flex; align-items: center; gap: var(--s-1-5); padding: 2px var(--s-2); border: 1px solid var(--line); border-radius: var(--r-pill); font-family: var(--font-mono); font-size: var(--t-micro-size); color: var(--text-3); }
+  .hc-cap .hc-cap-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+  .hc-cap.is-on { border-color: var(--success); background: var(--success-soft); color: var(--success); }
+  .hc-cap.is-off { opacity: 0.75; }
+
+  /* 探针边界说明 */
+  .hc-notes { padding: var(--s-4) var(--s-5); gap: var(--s-2); }
+  .hc-notes h2 { margin: 0; font-size: var(--t-h2-size); line-height: var(--t-h2-lh); font-weight: var(--t-weight-semibold); }
+  .hc-note-list { margin: 0; padding-left: 1.15em; display: grid; gap: var(--s-1); color: var(--text-2); font-size: var(--t-small-size); line-height: 1.7; }
+
+  /* 测试分组与卡片 */
+  .hc-checks { display: flex; flex-direction: column; gap: var(--s-5); }
+  .hc-group { display: flex; flex-direction: column; gap: var(--s-2-5); }
+  .hc-group-head { display: flex; align-items: baseline; gap: var(--s-2); padding: 0 var(--s-1); }
+  .hc-group-title { margin: 0; font-size: var(--t-h2-size); line-height: var(--t-h2-lh); font-weight: var(--t-weight-semibold); color: var(--text-1); }
+  .hc-group-meta { color: var(--text-3); font-size: var(--t-caption-size); font-variant-numeric: tabular-nums; }
+  .hc-cards { display: grid; gap: var(--s-2-5); grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+
+  .hc-test { position: relative; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-left: 3px solid var(--line); }
+  .hc-test[data-status="pass"] { border-left-color: var(--success); }
+  .hc-test[data-status="fail"] { border-left-color: var(--danger); }
+  .hc-test[data-status="warn"] { border-left-color: var(--warn); }
+  .hc-test[data-status="skip"] { border-left-color: var(--line-strong); }
+  .hc-test[data-status="manual"] { border-left-color: var(--info); }
+  .hc-test[data-status="running"] { border-left-color: var(--accent); }
+
+  .hc-test-head { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+  .hc-test-name { font-size: var(--t-small-size); font-weight: var(--t-weight-semibold); color: var(--text-1); overflow-wrap: anywhere; }
+  .hc-test-ms { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: var(--t-micro-size); color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+  .hc-pill { flex: none; padding: 1px var(--s-2); border-radius: var(--r-pill); font-size: var(--t-micro-size); background: var(--bg-elev-3); color: var(--text-2); }
+  .hc-pill[data-status="pass"] { background: var(--success-soft); color: var(--success); }
+  .hc-pill[data-status="fail"] { background: var(--danger-soft); color: var(--danger); }
+  .hc-pill[data-status="warn"] { background: var(--warn-soft); color: var(--warn); }
+  .hc-pill[data-status="manual"], .hc-pill[data-status="running"] { background: var(--info-soft); color: var(--info); }
+  .hc-pill[data-status="skip"] { background: var(--bg-elev-3); color: var(--text-3); }
+
+  .hc-test-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-2); font-size: var(--t-caption-size); line-height: 1.6; }
+  .hc-test-key { color: var(--text-3); }
+  .hc-test-val { color: var(--text-2); overflow-wrap: anywhere; }
+  .hc-test-val.is-actual { color: var(--text-1); }
+  .hc-test-code { font-family: var(--font-mono); color: var(--danger); }
+  .hc-test-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+  .hc-test-hint { font-size: var(--t-micro-size); color: var(--text-3); }
+  .hc-winbtns { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-elev-2); padding: 0 2px; }
+
+  /* 调用记录 */
+  .hc-log-card { padding: var(--s-3) var(--s-4); gap: var(--s-2); }
+  .hc-log-card summary { cursor: pointer; font-size: var(--t-small-size); color: var(--text-2); }
+  .hc-log-card summary:hover { color: var(--text-1); }
+  .hc-log { margin: var(--s-2) 0 0; padding-left: 1.3em; display: grid; gap: 2px; max-height: 220px; overflow: auto; }
+  .hc-log li { font-family: var(--font-mono); font-size: var(--t-micro-size); color: var(--text-3); }
+  .hc-log li[data-status="fail"] { color: var(--danger); }
+  .hc-log li[data-status="warn"] { color: var(--warn); }
+
+  /* 状态栏小结 */
+  .hc-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  #sumPass { color: var(--success); }
+  #sumWarn { color: var(--warn); }
+  #sumFail { color: var(--danger); }
+  #sumSkip, #sumManual { color: var(--text-3); }
+
+  /* 复制失败时的兜底：把报告摊成可全选的文本 */
+  .hc-fallback { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: var(--s-5); background: var(--scrim); }
+  .hc-fallback-card { width: min(720px, 100%); max-height: 80vh; }
+  .hc-fallback textarea { width: 100%; height: 46vh; resize: vertical; font-family: var(--font-mono); font-size: var(--t-caption-size); line-height: 1.6; color: var(--text-1); background: var(--surface-code); border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s-2); }
+  .hc-fallback-foot { display: flex; gap: var(--s-2); align-items: center; }
+  .hc-fallback-foot .hc-test-hint { margin-right: auto; }
+
+  @media (max-width: 720px) {
+    .hc-main { padding: var(--s-4) var(--s-3) var(--s-6); }
+    .hc-hero, .hc-caps-card, .hc-notes { padding: var(--s-4); }
+    .hc-cards { grid-template-columns: 1fr; }
+    .hc-env-badge { display: none; }
+  }
+</style>
+</head>
+<body>
+<a class="app-skip" href="#checks">跳到测试清单</a>
+
+<div class="xui-shell app-shell hc-shell">
+  <!-- ── 标题栏：与主应用同款品牌条与返回入口 ─────────────────────────────── -->
+  <header class="xui-titlebar app-titlebar">
+    <img class="app-brand-mark" src="./icons/icon.svg" alt="" width="18" height="18" decoding="async" />
+    <span class="app-brand-name">墨匣 <b>XNote</b></span>
+    <span class="app-titlebar-sep" aria-hidden="true"></span>
+    <span class="app-titlebar-context">能力自检 · 宿主能力与降级面</span>
+    <span class="xui-spacer"></span>
+    <span class="app-titlebar-badge hc-env-badge" id="envBadge" data-kind="browser">正在探测宿主…</span>
+    <a class="xui-btn is-sm is-ghost hc-back" href="./">返回应用</a>
+  </header>
+
+  <main class="hc-main" id="main">
+    <div class="hc-inner">
+      <!-- ── 环境概要与动作 ─────────────────────────────────────────────── -->
+      <section class="xui-card hc-hero" aria-labelledby="pageTitle">
+        <div>
+          <h1 class="hc-title" id="pageTitle">能力自检</h1>
+          <p class="hc-sub">
+            逐项探测 <code>window.XMarkHost</code> 暴露的宿主能力。每项独立执行：一项失败不会阻断其它项，
+            失败时原样显示壳返回的 <code>code</code>（对照 <code>docs/XShell接入.md</code> §4 的错误码表）。
+            没有壳也能跑同一套断言：用下面的「模拟壳」开关重载页面即可。
+          </p>
+        </div>
+        <div class="hc-kv-grid" id="envGrid"></div>
+        <div class="hc-actions">
+          <button class="xui-btn is-primary" id="btnRunAll" type="button">全部重跑</button>
+          <button class="xui-btn" id="btnCopy" type="button">复制诊断信息</button>
+          <button class="xui-btn is-ghost" id="btnMock" type="button">模拟壳（?mock=xshell&amp;perms=all）</button>
+          <span class="hc-actions-hint" id="runHint" role="status" aria-live="polite">准备中…</span>
+        </div>
+      </section>
+
+      <!-- ── 能力清单 ───────────────────────────────────────────────────── -->
+      <section class="xui-card hc-caps-card" aria-labelledby="capsTitle">
+        <div class="hc-caps-head">
+          <h2 class="hc-caps-title" id="capsTitle">能力清单</h2>
+          <span class="hc-caps-meta" id="capsMeta">—</span>
+        </div>
+        <div class="hc-caps" id="capsList"></div>
+      </section>
+
+      <!-- ── 探针边界：写在哪、不碰什么 ─────────────────────────────────── -->
+      <section class="xui-card hc-notes" aria-labelledby="notesTitle">
+        <h2 id="notesTitle">探针边界</h2>
+        <ul class="hc-note-list">
+          <li><code>fs.own</code> 的建目录 / 写 / 读 / 删只发生在应用私有目录的 <code>selfcheck/</code> 下，结束时清理；不碰 <code>docs/</code>、<code>library.json</code> 与 <code>settings.json</code>。</li>
+          <li>外部目录（<code>fs.dir.pick</code>）只读：只列出条目，不回写原目录；原文件不会被修改。</li>
+          <li>窗口控制只展示能力，<b>不会真的最小化或关闭窗口</b>；通知只检查权限，不会主动弹权限框。</li>
+          <li>带 <code>?mock=xshell&amp;perms=all</code> 的地址会启用模拟壳（只在开发 / 自检时用）：数据落在浏览器 localStorage，刷新不丢、换浏览器丢。</li>
+        </ul>
+      </section>
+
+      <!-- ── 逐项测试卡片（由 js/host-check.js 渲染） ───────────────────── -->
+      <div class="hc-checks" id="checks"></div>
+
+      <!-- ── 调用记录 ───────────────────────────────────────────────────── -->
+      <details class="xui-card hc-log-card" id="logCard">
+        <summary>调用记录（最近 40 条 · 时间 / 能力 / code / 耗时）</summary>
+        <ol class="hc-log" id="logList"></ol>
+      </details>
+    </div>
+  </main>
+
+  <!-- ── 状态栏：与主应用同款小结 ────────────────────────────────────────── -->
+  <footer class="xui-statusbar app-statusbar">
+    <div class="xui-statusbar-group">
+      <span class="xui-status-item" id="sumPass"><span class="hc-dot" aria-hidden="true"></span>通过 0</span>
+      <span class="xui-status-item" id="sumWarn"><span class="hc-dot" aria-hidden="true"></span>警告 0</span>
+      <span class="xui-status-item" id="sumFail"><span class="hc-dot" aria-hidden="true"></span>失败 0</span>
+      <span class="xui-status-item" id="sumSkip"><span class="hc-dot" aria-hidden="true"></span>跳过 0</span>
+      <span class="xui-status-item" id="sumManual"><span class="hc-dot" aria-hidden="true"></span>待手动 0</span>
+    </div>
+    <div class="xui-statusbar-group">
+      <span class="xui-status-item" id="sumTime">耗时 —</span>
+      <span class="xui-status-item" id="sumRun">尚未运行</span>
+    </div>
+  </footer>
+</div>
+
+<noscript>
+  <p style="padding:24px;color:var(--text-1)">能力自检需要 JavaScript：探测结果与错误码都在本页脚本里生成。</p>
+</noscript>
+
+<!-- ── 主题先于样式落地，避免「先白后黑」；与 index.html 同一份偏好键 ──────── -->
+<script>
+(function () {
+  try {
+    var saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    var mode = saved.mode === "light" || saved.mode === "dark" ? saved.mode
+      : (saved.mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    var root = document.documentElement;
+    root.setAttribute("data-theme", mode);
+    if (saved.skin) root.setAttribute("data-skin", saved.skin);
+    if (saved.density) root.setAttribute("data-density", saved.density);
+    if (saved.motion) root.setAttribute("data-motion", saved.motion);
+  } catch (e) { /* 隐私模式 / file:// 下 localStorage 可能不可用，保持默认暗色 */ }
+})();
+</script>
+
+<!-- 全部经典脚本（非 module）：file:// 也能打开，且 shell-mock.js 必须排在 host.js 之前 -->
+<script src="./vendor/xui/js/theme.js"></script>
+<script src="./vendor/xui/js/i18n.js"></script>
+<script src="./vendor/xui/js/icons.js"></script>
+<script src="./vendor/xui/js/components.js"></script>
+<script src="./vendor/xui/js/xui.js"></script>
+<script src="./js/shell-mock.js"></script>
+<script src="./js/host.js"></script>
+<script src="./js/host-check.js"></script>
+</body>
+</html>

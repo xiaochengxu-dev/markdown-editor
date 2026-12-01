@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0C0E">
+  <!-- 发布流水线把整段替换成真实 build-id；离线页也带一份，方便核对缓存新旧 -->
+  <meta name="build-id" content="__BUILD_ID__">
+  <meta name="robots" content="noindex">
+  <title>墨匣 · 当前离线</title>
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./vendor/xui/css/xui.css">
+  <style>
+    /* 只用 XUI 令牌，不写死颜色：明暗/皮肤切换时这页也跟着走 */
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: var(--s-6);
+      background: var(--bg-base);
+      color: var(--text-1);
+      font-family: var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+    }
+    /* 基础底色/描边/圆角/内边距来自 .xui-card，这里只补「居中卡片」的差异 */
+    .offline-card {
+      width: min(420px, 100%);
+      align-items: center;
+      gap: var(--s-4);
+      padding: var(--s-7) var(--s-6);
+      text-align: center;
+      border-radius: var(--r-lg);
+      box-shadow: var(--shadow-md);
+      /* 刻意不做入场动画：这是「打不开页面」时的兜底，必须一帧就可见，
+         任何 opacity:0 的入场在弱机/被降级的环境里都可能变成白屏。 */
+    }
+    .offline-mark {
+      width: 56px;
+      height: 56px;
+      display: block;
+      /* 图标本体是透明圆角 PNG 的同构 SVG；万一没缓存到，至少留个品牌色块 */
+      border-radius: var(--r-md);
+      background: var(--accent-soft);
+    }
+    .offline-title {
+      margin: 0;
+      font-size: var(--t-h1-size);
+      font-weight: var(--t-weight-semibold);
+      line-height: var(--t-h1-lh);
+      letter-spacing: 0.01em;
+    }
+    .offline-copy {
+      margin: 0;
+      display: grid;
+      gap: var(--s-2);
+      max-width: 34ch;
+      color: var(--text-2);
+      font-size: var(--t-body-size);
+      line-height: 1.7;
+    }
+    .offline-copy strong { color: var(--text-1); font-weight: var(--t-weight-medium); }
+    .offline-hint {
+      margin: 0;
+      min-height: 1.4em;
+      color: var(--text-3);
+      font-size: var(--t-caption-size);
+      line-height: var(--t-caption-lh);
+    }
+    .offline-actions { display: flex; gap: var(--s-2); }
+  </style>
+</head>
+<body>
+  <main class="xui-card offline-card">
+    <img class="offline-mark" src="./icons/icon.svg" alt="墨匣 XNote" width="56" height="56" decoding="async">
+    <h1 class="offline-title">当前离线</h1>
+    <p class="offline-copy">
+      <span>这次没能从网络取到页面，编辑器壳还在这台设备上。</span>
+      <span><strong>文档保存在本机，联网后自动恢复。</strong></span>
+    </p>
+    <div class="offline-actions">
+      <button class="xui-btn is-primary" id="retry" type="button">重新载入</button>
+    </div>
+    <p class="offline-hint" id="hint" aria-live="polite">正在等待网络恢复…</p>
+  </main>
+  <script>
+    (function () {
+      var hint = document.getElementById("hint");
+      var retry = document.getElementById("retry");
+
+      function go() {
+        location.replace("./");
+      }
+
+      if (navigator.onLine === false) {
+        hint.textContent = "还没有网络，等它恢复会自动重试。";
+      } else {
+        hint.textContent = "网络看起来是通的，点「重新载入」回到编辑器。";
+      }
+
+      retry.addEventListener("click", function () {
+        if (navigator.onLine === false) {
+          hint.textContent = "还是离线：网络恢复后会自动重新载入。";
+          return;
+        }
+        hint.textContent = "正在重新载入…";
+        go();
+      });
+
+      window.addEventListener("online", function () {
+        hint.textContent = "网络已恢复，正在重新载入…";
+        go();
+      });
+
+      window.addEventListener("offline", function () {
+        hint.textContent = "网络又断了，继续等待恢复…";
+      });
+    })();
+  </script>
+</body>
+</html>

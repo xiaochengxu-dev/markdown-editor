@@ -1,0 +1,32 @@
+# 墨匣 XNote · CI
+#
+# 为什么这么短：仓库零依赖、零构建，门禁就是两个 Node 脚本。
+# CI 只回答「这次提交能不能发」——静态判断，不部署；部署走 webhook.xiaozhai.dev（见 docs/发布与运维.md）。
+# 不跑 npm ci：没有 dependencies，也没有 lockfile，装了反而在掩盖「偷偷加了依赖」这件事。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: 静态门禁（Node 20）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装 Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 语法检查 + 静态站门禁
+        run: npm test
+        # npm test = node scripts/check.mjs && node scripts/verify.mjs
+        # 与本地、与 mf01 发布流水线用的是同一条命令。

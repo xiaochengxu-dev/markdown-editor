@@ -1,0 +1,138 @@
+/* ==========================================================================
+ * XUI Responsive & Container-Query Layer
+ * Breakpoints:
+ *   >= 1280px : Desktop full workspace
+ *   900-1279px: Compact desktop (sidebar narrows / inspector optional)
+ *   640-899px : Tablet (sidebar collapses to icon rail, inspector hides)
+ *   < 640px   : Mobile (off-canvas sidebar, stacked panels, larger touch targets)
+ * Plus @container rules for resizable split panes & dockable panels.
+ * ========================================================================== */
+
+/* Visibility Helpers
+ *
+ * 这里只能「在某档断点隐藏」，绝不能声明断点以上的 display。
+ * 早期版本写过 `.xui-hide-* { display: revert; }`，它把组件的 display 一起抹掉了：
+ *   <span class="xui-badge is-accent xui-hide-mobile">v1.0</span>  →  从 inline-flex 退回 block
+ *   <kbd class="xui-kbd xui-hide-mobile">Ctrl+K</kbd>               →  同上
+ *   <div class="xui-seg xui-hide-compact"> / .xui-split-pane        →  flex 变 block
+ * display 一塌，组件自带的 align-items: center / gap 全部失效，文字被顶到盒子上沿
+ * （实测徽章文字高 3.5px、kbd 文字高 4px），换行与间距也跟着垮。工具类必须保持中立。
+ */
+.xui-only-mobile {
+  display: none !important;
+}
+
+/* Container-aware adaptive grid inside any .xui-main or .xui-panel */
+@container xui-main (max-width: 720px) {
+  .xui-grid {
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  }
+  .xui-hide-narrow-pane {
+    display: none !important;
+  }
+}
+
+@container xui-main (max-width: 480px) {
+  .xui-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* <= 1279px: Compact Desktop */
+@media (max-width: 1279px) {
+  :root {
+    --sidebar-w: 204px;
+    --inspector-w: 248px;
+  }
+  .xui-hide-compact {
+    display: none !important;
+  }
+}
+
+/* <= 899px: Tablet */
+@media (max-width: 899px) {
+  .xui-hide-tablet {
+    display: none !important;
+  }
+
+  .xui-sidebar.xui-responsive-auto {
+    width: var(--sidebar-w-collapsed);
+  }
+  .xui-sidebar.xui-responsive-auto .xui-nav-label,
+  .xui-sidebar.xui-responsive-auto .xui-nav-text,
+  .xui-sidebar.xui-responsive-auto .xui-nav-meta {
+    display: none;
+  }
+  .xui-sidebar.xui-responsive-auto .xui-nav-item {
+    justify-content: center;
+    padding: var(--s-0);
+  }
+
+  .xui-inspector.xui-responsive-auto {
+    display: none;
+  }
+
+  .xui-split.xui-responsive-stack {
+    flex-direction: column;
+  }
+  .xui-split.xui-responsive-stack > .xui-split-handle {
+    display: none;
+  }
+}
+
+/* <= 639px: Mobile / Narrow Floating Window */
+@media (max-width: 639px) {
+  .xui-hide-mobile {
+    display: none !important;
+  }
+  .xui-only-mobile {
+    display: inline-flex !important;
+  }
+
+  .xui-topbar {
+    padding: var(--s-0) var(--s-2-5);
+    gap: var(--s-2);
+  }
+
+  /* Off-canvas drawer behavior for responsive sidebar on mobile */
+  .xui-sidebar.xui-responsive-auto {
+    position: fixed;
+    top: var(--topbar-h);
+    bottom: 0;
+    left: 0;
+    width: min(260px, 82vw);
+    z-index: var(--z-drawer);
+    box-shadow: var(--shadow-dialog);
+    transform: translateX(-100%);
+    transition: transform var(--d-base) var(--ease-out);
+  }
+
+  .xui-sidebar.xui-responsive-auto.is-mobile-open {
+    transform: translateX(0);
+  }
+
+  .xui-sidebar.xui-responsive-auto.is-mobile-open .xui-nav-label,
+  .xui-sidebar.xui-responsive-auto.is-mobile-open .xui-nav-text,
+  .xui-sidebar.xui-responsive-auto.is-mobile-open .xui-nav-meta {
+    display: revert;
+  }
+
+  .xui-sidebar.xui-responsive-auto.is-mobile-open .xui-nav-item {
+    justify-content: flex-start;
+    padding: var(--s-0) var(--s-2-5);
+  }
+
+  .xui-toast-stack {
+    left: var(--s-3);
+    right: var(--s-3);
+    bottom: var(--s-3);
+  }
+
+  .xui-toast {
+    max-width: none;
+  }
+
+  .xui-chat-msg {
+    max-width: 94%;
+  }
+}

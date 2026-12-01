@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-skin="amber" data-density="default" data-motion="full">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>墨匣 XNote · 本地优先的 Markdown 编辑器</title>
+<meta name="description" content="墨匣 XNote：不需要登录的本地优先 Markdown 编辑器。即时渲染、离线可用、可装进 XShell 直接编辑本地文件。" />
+<meta name="theme-color" content="#0B0C0E" />
+<meta name="color-scheme" content="dark light" />
+<meta name="build-id" content="__BUILD_ID__" />
+<meta name="xnote-version" content="0.1.0" />
+<!-- 图标：唯一视觉源是 icons/icon.svg，其余尺寸由 tools/gen-icons.ps1 按同一几何生成 -->
+<link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+<link rel="alternate icon" href="./icons/favicon.ico" sizes="any" />
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+<link rel="manifest" href="./manifest.webmanifest" />
+
+<!-- 主题先于样式落地，避免「先白后黑」的闪屏；XUI theme.js 之后会以同一份持久化状态覆盖 -->
+<script>
+(function () {
+  try {
+    var saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    var mode = saved.mode === "light" || saved.mode === "dark" ? saved.mode
+      : (saved.mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    var root = document.documentElement;
+    root.setAttribute("data-theme", mode);
+    if (saved.skin) root.setAttribute("data-skin", saved.skin);
+    if (saved.density) root.setAttribute("data-density", saved.density);
+    if (saved.motion) root.setAttribute("data-motion", saved.motion);
+  } catch (e) { /* 隐私模式 / file:// 下 localStorage 可能不可用，保持默认暗色 */ }
+})();
+</script>
+
+<link rel="stylesheet" href="./vendor/xui/css/xui.css" />
+<link rel="stylesheet" href="./vendor/vditor/dist/index.css" />
+<link rel="stylesheet" href="./css/app.css" />
+<link rel="stylesheet" href="./css/editor.css" />
+<link rel="stylesheet" href="./css/print.css" media="print" />
+</head>
+<body>
+<a class="app-skip" href="#editorRegion">跳到编辑区</a>
+
+<div class="xui-shell app-shell" id="app" data-ready="0">
+  <!-- ── 标题栏：浏览器里是品牌条；XShell 无边框时变成真正的窗口标题栏 ───────── -->
+  <header class="xui-titlebar app-titlebar" id="titlebar">
+    <img class="app-brand-mark" src="./icons/icon.svg" alt="" width="18" height="18" />
+    <span class="xui-titlebar-title app-brand-name">墨匣 <b>XNote</b></span>
+    <span class="app-titlebar-sep" aria-hidden="true"></span>
+    <span class="app-titlebar-context" id="titlebarContext">本地优先 · 无需登录</span>
+    <span class="xui-spacer"></span>
+    <span class="app-titlebar-badge" id="titlebarHost" hidden></span>
+    <div class="app-window-controls" id="windowControls" hidden>
+      <button class="app-win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+      </button>
+      <button class="app-win-btn" id="winMax" type="button" title="最大化 / 还原" aria-label="最大化或还原">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
+      </button>
+      <button class="app-win-btn is-close" id="winClose" type="button" title="关闭" aria-label="关闭">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ── 顶栏：当前文档、保存状态、全局动作 ───────────────────────────────── -->
+  <div class="xui-topbar app-topbar">
+    <div class="xui-topbar-group app-topbar-main">
+      <button class="xui-icon-btn app-icon-btn" id="btnSidebar" type="button" title="文档库（Ctrl+\\）" aria-label="切换文档库" aria-pressed="true">
+        <span class="app-icon" data-icon="sidebar"></span>
+      </button>
+      <div class="app-title-box">
+        <input class="app-doc-title" id="docTitle" type="text" spellcheck="false" autocomplete="off"
+               placeholder="未命名文档" aria-label="文档标题" maxlength="200" />
+        <div class="app-doc-sub">
+          <span class="app-save-dot" id="saveDot" aria-hidden="true"></span>
+          <span id="saveState" class="app-save-state" role="status" aria-live="polite">就绪</span>
+          <span class="app-doc-sub-sep" aria-hidden="true">·</span>
+          <span id="docPathHint" class="app-doc-path">本地存储</span>
+        </div>
+      </div>
+      <span class="xui-spacer"></span>
+      <div class="app-topbar-actions">
+        <button class="xui-btn is-sm is-ghost app-action" id="btnFind" type="button" title="查找 / 替换（Ctrl+F）">
+          <span class="app-icon" data-icon="search"></span><span class="app-action-label">查找</span>
+        </button>
+        <button class="xui-btn is-sm is-ghost app-action" id="btnOutline" type="button" title="大纲（Ctrl+Shift+O）" aria-pressed="false">
+          <span class="app-icon" data-icon="list"></span><span class="app-action-label">大纲</span>
+        </button>
+        <button class="xui-btn is-sm is-ghost app-action" id="btnExport" type="button" title="导出（Ctrl+Shift+E）">
+          <span class="app-icon" data-icon="download"></span><span class="app-action-label">导出</span>
+        </button>
+        <span class="app-action-sep" aria-hidden="true"></span>
+        <button class="xui-icon-btn app-icon-btn" id="btnTheme" type="button" title="切换明暗（Ctrl+Shift+L）" aria-label="切换明暗主题">
+          <span class="app-icon" data-icon="moon"></span>
+        </button>
+        <button class="xui-icon-btn app-icon-btn" id="btnMore" type="button" title="更多" aria-label="更多操作" aria-haspopup="menu">
+          <span class="app-icon" data-icon="more"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="xui-shell-body app-body">
+    <!-- ── 活动栏 ─────────────────────────────────────────────────────────── -->
+    <nav class="xui-activity-bar app-activity" aria-label="主要区域">
+      <button class="xui-activity-btn is-active" id="navDocs" type="button" data-panel="docs" title="文档库" aria-label="文档库" aria-pressed="true">
+        <span class="app-icon" data-icon="fileText"></span>
+      </button>
+      <button class="xui-activity-btn" id="navOutline" type="button" data-panel="outline" title="大纲" aria-label="大纲" aria-pressed="false">
+        <span class="app-icon" data-icon="list"></span>
+      </button>
+      <button class="xui-activity-btn" id="navSearch" type="button" data-panel="search" title="在文档库中搜索" aria-label="搜索文档库">
+        <span class="app-icon" data-icon="search"></span>
+      </button>
+      <span class="xui-spacer"></span>
+      <button class="xui-activity-btn" id="navCheck" type="button" title="能力自检" aria-label="能力自检">
+        <span class="app-icon" data-icon="sparkles"></span>
+      </button>
+      <button class="xui-activity-btn" id="navSettings" type="button" title="设置" aria-label="设置">
+        <span class="app-icon" data-icon="settings"></span>
+      </button>
+    </nav>
+
+    <!-- ── 侧栏：文档库 / 搜索 ─────────────────────────────────────────────── -->
+    <aside class="xui-sidebar app-sidebar" id="sidebar" aria-label="文档库">
+      <div class="xui-sidebar-head app-sidebar-head">
+        <div class="app-sidebar-title">
+          <strong>文档库</strong>
+          <span class="app-count" id="docCount">0</span>
+        </div>
+        <div class="app-sidebar-tools">
+          <button class="xui-icon-btn is-sm" id="btnNewDoc" type="button" title="新建文档（Ctrl+N）" aria-label="新建文档">
+            <span class="app-icon" data-icon="plus"></span>
+          </button>
+          <button class="xui-icon-btn is-sm" id="btnImport" type="button" title="导入 Markdown" aria-label="导入 Markdown">
+            <span class="app-icon" data-icon="upload"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="app-search-wrap">
+        <span class="app-search-icon" data-icon="search" aria-hidden="true"></span>
+        <input class="xui-input app-search" id="docSearch" type="search" placeholder="搜索标题或摘要…" autocomplete="off"
+               spellcheck="false" aria-label="搜索文档" />
+        <button class="app-search-clear" id="docSearchClear" type="button" hidden aria-label="清空搜索">
+          <span class="app-icon" data-icon="close"></span>
+        </button>
+      </div>
+
+      <div class="xui-sidebar-scroll app-doc-scroll">
+        <ul class="app-doc-list" id="docList" role="listbox" aria-label="文档列表"></ul>
+        <p class="app-doc-empty" id="docListEmpty" hidden>没有匹配的文档。<br /><span>换个关键词，或新建一篇。</span></p>
+      </div>
+
+      <div class="xui-sidebar-foot app-sidebar-foot">
+        <div class="app-storage-row">
+          <span class="app-storage-dot" id="storageDot" aria-hidden="true"></span>
+          <span class="app-storage-text" id="storageText">正在初始化…</span>
+          <button class="xui-icon-btn is-sm app-storage-refresh" id="btnStorageInfo" type="button" title="存储详情" aria-label="存储详情">
+            <span class="app-icon" data-icon="info"></span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ── 主区：工具栏（Vditor 渲染）+ 编辑器 + 大纲 ─────────────────────── -->
+    <main class="xui-main app-main" id="editorRegion">
+      <div class="app-editor-stack">
+        <div class="app-editor-host" id="editorHost">
+          <div class="app-vditor" id="vditor"></div>
+        </div>
+
+        <div class="app-empty" id="emptyState" hidden>
+          <div class="app-empty-inner">
+            <img src="./icons/icon.svg" alt="" width="56" height="56" class="app-empty-mark" />
+            <h2>还没有打开文档</h2>
+            <p>写一篇新的，或者从本地文件夹导入现成的 Markdown。所有内容只存在你的设备上。</p>
+            <div class="app-empty-actions">
+              <button class="xui-btn is-primary" id="emptyNew" type="button">新建文档</button>
+              <button class="xui-btn" id="emptyImport" type="button">导入文件夹</button>
+              <button class="xui-btn is-ghost" id="emptyDemo" type="button">看示例</button>
+            </div>
+            <p class="app-empty-hint"><kbd class="xui-kbd">Ctrl</kbd> + <kbd class="xui-kbd">K</kbd> 打开命令面板</p>
+          </div>
+        </div>
+
+        <div class="app-boot" id="bootScreen">
+          <img src="./icons/icon.svg" alt="" width="40" height="40" />
+          <p>正在打开本地文档…</p>
+        </div>
+      </div>
+
+      <!-- 大纲（inspector） -->
+      <aside class="xui-inspector app-outline" id="outlinePanel" aria-label="文档大纲" hidden>
+        <div class="xui-panel-head app-outline-head">
+          <span>大纲</span>
+          <button class="xui-icon-btn is-sm" id="btnOutlineClose" type="button" aria-label="关闭大纲">
+            <span class="app-icon" data-icon="close"></span>
+          </button>
+        </div>
+        <div class="app-outline-scroll">
+          <ul class="app-outline-list" id="outlineList"></ul>
+          <p class="app-outline-empty" id="outlineEmpty">这篇文章还没有标题。<br />用 <code># 标题</code> 开始一节。</p>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- ── 状态栏 ────────────────────────────────────────────────────────────── -->
+  <footer class="xui-statusbar app-statusbar">
+    <div class="xui-statusbar-group">
+      <span class="xui-status-item app-status-save" id="statusSave" role="status" aria-live="polite">
+        <span class="app-save-dot" id="statusSaveDot" aria-hidden="true"></span>
+        <span id="statusSaveText">就绪</span>
+      </span>
+      <span class="app-status-sep" aria-hidden="true"></span>
+      <span class="xui-status-item" title="字数（按中日韩字符 + 英文单词计）"><span id="statWords">0</span> 字</span>
+      <span class="xui-status-item" title="字符数（含空格）"><span id="statChars">0</span> 字符</span>
+      <span class="xui-status-item" title="行数"><span id="statLines">0</span> 行</span>
+      <span class="xui-status-item app-status-reading" title="按每分钟 300 字估算">约 <span id="statRead">0</span> 分钟</span>
+    </div>
+    <div class="xui-statusbar-group">
+      <span class="xui-status-item" id="statMode">即时渲染</span>
+      <button class="xui-status-item app-status-btn" id="statStore" type="button" title="存储位置">本地存储</button>
+      <button class="xui-status-item app-status-btn" id="statShell" type="button" title="运行环境">浏览器</button>
+    </div>
+  </footer>
+</div>
+
+<!-- ── 查找 / 替换：浮在编辑区右上角，不挤占版面 ───────────────────────────── -->
+<section class="app-find" id="findPanel" hidden aria-label="查找和替换">
+  <div class="app-find-row">
+    <span class="app-find-icon" data-icon="search" aria-hidden="true"></span>
+    <input class="app-find-input" id="findInput" type="text" placeholder="查找" autocomplete="off" spellcheck="false" aria-label="查找内容" />
+    <span class="app-find-count" id="findCount" aria-live="polite">0/0</span>
+    <button class="xui-icon-btn is-sm app-find-btn" id="findPrev" type="button" title="上一个（Shift+Enter）" aria-label="上一个匹配">
+      <span class="app-icon" data-icon="chevronUp"></span>
+    </button>
+    <button class="xui-icon-btn is-sm app-find-btn" id="findNext" type="button" title="下一个（Enter）" aria-label="下一个匹配">
+      <span class="app-icon" data-icon="chevronDown"></span>
+    </button>
+    <button class="xui-icon-btn is-sm app-find-btn" id="findToggleReplace" type="button" title="展开替换" aria-label="展开替换" aria-expanded="false">
+      <span class="app-icon" data-icon="replace"></span>
+    </button>
+    <button class="xui-icon-btn is-sm app-find-btn" id="findClose" type="button" title="关闭（Esc）" aria-label="关闭查找">
+      <span class="app-icon" data-icon="close"></span>
+    </button>
+  </div>
+  <div class="app-find-row app-find-replace" id="replaceRow" hidden>
+    <span class="app-find-icon" data-icon="edit"></span>
+    <input class="app-find-input" id="replaceInput" type="text" placeholder="替换为" autocomplete="off" spellcheck="false" aria-label="替换为" />
+    <button class="xui-btn is-sm" id="replaceOne" type="button" title="替换当前匹配">替换</button>
+    <button class="xui-btn is-sm is-ghost" id="replaceAll" type="button" title="替换全部">全部替换</button>
+  </div>
+</section>
+
+<div class="pwa-banner" id="pwaBanner" role="status" aria-live="polite" hidden></div>
+
+<!-- ── 脚本：全部经典脚本（非 module），保证 file:// 也能打开 ───────────────── -->
+<script src="./vendor/xui/js/theme.js"></script>
+<script src="./vendor/xui/js/i18n.js"></script>
+<script src="./vendor/xui/js/icons.js"></script>
+<script src="./vendor/xui/js/components.js"></script>
+<script src="./vendor/xui/js/xui.js"></script>
+
+<script src="./vendor/vditor/dist/index.min.js"></script>
+
+<script src="./js/shell-mock.js"></script>
+<script src="./js/host.js"></script>
+<script src="./js/store.js"></script>
+<script src="./js/editor.js"></script>
+<script src="./js/library.js"></script>
+<script src="./js/app.js"></script>
+<script src="./js/pwa.js"></script>
+</body>
+</html>

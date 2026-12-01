@@ -1,0 +1,448 @@
+/* ==========================================================================
+ * XUI Application Shell & Layout Primitives
+ * Supports:
+ *   - 3-column Workspace (Cloud Drive, Chat, Music Manager)
+ *   - IDE / Studio Docked Shell (Activity Bar + Sidebar + Split Canvas + Inspector + StatusBar)
+ *   - Frameless Desktop / Mini Window ([data-window="bare"])
+ *   - Resizable Split Panes (.xui-split)
+ * ========================================================================== */
+
+.xui-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background: var(--bg-base);
+  color: var(--text-1);
+  overflow: hidden;
+}
+
+.xui-shell-body {
+  display: flex;
+  flex: 1;
+  min-height: var(--s-0);
+  min-width: var(--s-0);
+  overflow: hidden;
+  position: relative;
+}
+
+/* Custom Frameless Titlebar (Desktop / WebView2 / Tauri / Mini-Window) */
+.xui-titlebar {
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-0) var(--s-2) var(--s-0) var(--s-3);
+  background: var(--bg-elev-2);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+
+.xui-titlebar-title {
+  font-size: var(--t-caption-size);
+  font-weight: var(--t-weight-semibold);
+  color: var(--text-2);
+  letter-spacing: 0.02em;
+}
+
+/* Standard Topbar */
+.xui-topbar {
+  flex: none;
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-0) var(--s-4);
+  background: var(--bg-elev-1);
+  border-bottom: 1px solid var(--line);
+  z-index: var(--z-topbar);
+}
+
+.xui-topbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: var(--s-0);
+}
+
+/* Activity Bar (Narrow Icon Rail — IDE / Video Editor / Multi-Workspace Chat) */
+.xui-activity-bar {
+  flex: none;
+  width: 48px;
+  background: var(--bg-base);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--s-2) var(--s-0);
+  gap: var(--s-1-5);
+  user-select: none;
+}
+
+.xui-activity-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--d-fast) var(--ease), color var(--d-fast) var(--ease);
+}
+
+.xui-activity-btn:hover {
+  background: var(--bg-elev-2);
+  color: var(--text-1);
+}
+
+.xui-activity-btn.is-active {
+  color: var(--accent-on-soft);
+  background: var(--accent-soft);
+}
+
+.xui-activity-btn.is-active:hover {
+  background: var(--accent-ring);
+}
+
+.xui-activity-btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+}
+
+/* Collapsible Sidebar */
+.xui-sidebar {
+  width: var(--sidebar-w);
+  flex: none;
+  background: var(--bg-elev-1);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: var(--s-0);
+  overflow: hidden;
+  transition: width var(--d-base) var(--ease);
+}
+
+.xui-sidebar.is-collapsed {
+  width: var(--sidebar-w-collapsed);
+}
+
+.xui-sidebar-head {
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s-0) var(--s-3);
+  border-bottom: 1px solid var(--line-subtle);
+  flex: none;
+}
+
+.xui-sidebar-scroll {
+  flex: 1;
+  min-height: var(--s-0);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--s-2-5) var(--s-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3-5);
+}
+
+.xui-sidebar-foot {
+  flex: none;
+  padding: var(--s-2-5) var(--s-3);
+  border-top: 1px solid var(--line-subtle);
+}
+
+.xui-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-0-5);
+}
+
+.xui-nav-label {
+  padding: var(--s-1) var(--s-2-5);
+  color: var(--text-3);
+  font-size: var(--t-micro-size);
+  font-weight: var(--t-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.xui-sidebar.is-collapsed .xui-nav-label,
+.xui-sidebar.is-collapsed .xui-nav-text,
+.xui-sidebar.is-collapsed .xui-nav-meta {
+  display: none;
+}
+
+.xui-sidebar.is-collapsed .xui-nav-item {
+  justify-content: center;
+  padding: var(--s-0);
+}
+
+.xui-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2-5);
+  height: var(--input-h);
+  padding: var(--s-0) var(--s-2-5);
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--t-small-size);
+  font-weight: var(--t-weight-medium);
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  transition: background var(--d-fast) var(--ease), color var(--d-fast) var(--ease);
+}
+
+.xui-nav-item:hover {
+  background: var(--bg-elev-3);
+  color: var(--text-1);
+}
+
+.xui-nav-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-on-soft);
+}
+
+.xui-nav-item.is-active:hover {
+  background: var(--accent-ring);
+}
+
+.xui-nav-text {
+  flex: 1;
+  min-width: var(--s-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.xui-nav-meta {
+  font-size: var(--t-micro-size);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Main Workspace & Right Inspector */
+.xui-main {
+  flex: 1;
+  min-width: var(--s-0);
+  min-height: var(--s-0);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: xui-main;
+}
+
+.xui-scroll {
+  flex: 1;
+  min-height: var(--s-0);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.xui-inspector {
+  width: var(--inspector-w);
+  flex: none;
+  background: var(--bg-elev-1);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: var(--s-0);
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: xui-inspector;
+}
+
+/* Status Bar (Bottom Strip — Editor / Video NLE / Drive Sync) */
+.xui-statusbar {
+  flex: none;
+  height: var(--statusbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-0) var(--s-3);
+  background: var(--bg-elev-1);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-micro-size);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.xui-statusbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: var(--s-0);
+}
+
+.xui-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1-5);
+  white-space: nowrap;
+}
+
+/* Panel Surface (Container Query Aware) */
+.xui-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  min-width: var(--s-0);
+  min-height: var(--s-0);
+  container-type: inline-size;
+}
+
+.xui-panel-head {
+  flex: none;
+  min-height: 36px;
+  padding: var(--s-1-5) var(--s-3);
+  background: var(--bg-elev-2);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  font-size: var(--t-caption-size);
+  font-weight: var(--t-weight-semibold);
+  color: var(--text-2);
+}
+
+.xui-panel-body {
+  flex: 1;
+  min-height: var(--s-0);
+  padding: var(--panel-pad);
+  overflow: auto;
+}
+
+/* Resizable Split Panes (Horizontal & Vertical) */
+.xui-split {
+  display: flex;
+  flex: 1;
+  min-width: var(--s-0);
+  min-height: var(--s-0);
+  overflow: hidden;
+}
+
+.xui-split[data-dir="vertical"] {
+  flex-direction: column;
+}
+
+.xui-split-pane {
+  min-width: var(--s-0);
+  min-height: var(--s-0);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.xui-split-handle {
+  flex: none;
+  position: relative;
+  background: var(--line);
+  transition: background var(--d-fast) var(--ease);
+  z-index: 2;
+}
+
+.xui-split:not([data-dir="vertical"]) > .xui-split-handle {
+  width: 1px;
+  cursor: col-resize;
+}
+
+.xui-split:not([data-dir="vertical"]) > .xui-split-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+}
+
+.xui-split[data-dir="vertical"] > .xui-split-handle {
+  height: 1px;
+  cursor: row-resize;
+}
+
+.xui-split[data-dir="vertical"] > .xui-split-handle::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
+}
+
+.xui-split-handle:hover,
+.xui-split-handle.is-dragging {
+  background: var(--accent);
+}
+
+/* Flex & Grid Helpers */
+.xui-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.xui-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.xui-row-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.xui-spacer {
+  flex: 1;
+  min-width: var(--s-0);
+}
+
+.xui-grid {
+  display: grid;
+  gap: var(--s-3);
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+
+.xui-divider {
+  height: 1px;
+  background: var(--line);
+  border: 0;
+  margin: var(--s-2) var(--s-0);
+}
+
+.xui-divider-v {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  flex: none;
+}
+
+/* Frameless / Bare Window Mode (wry / Tauri mini windows) */
+:root[data-window="bare"] .xui-window-chrome-only {
+  display: none !important;
+}

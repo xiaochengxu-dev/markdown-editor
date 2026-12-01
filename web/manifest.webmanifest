@@ -1,0 +1,42 @@
+{
+  "id": "./",
+  "name": "墨匣 XNote",
+  "short_name": "墨匣",
+  "description": "本地优先的 Markdown 编辑器：即时渲染、文档库、离线可写。文档只保存在你自己的设备上，不需要登录。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0B0C0E",
+  "theme_color": "#0B0C0E",
+  "categories": ["productivity", "utilities", "developer"],
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "./icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    {
+      "name": "新建文档",
+      "short_name": "新建",
+      "description": "直接开一篇空白的 Markdown 文档",
+      "url": "./?new=1",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "能力自检",
+      "short_name": "自检",
+      "description": "检查 XShell 桥能力与浏览器降级路径",
+      "url": "./host-check.html",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
+  "x_shell": {
+    "min_shell_version": "0.2",
+    "permissions": ["fs.dir.external", "window.frameless", "clipboard", "notify"]
+  }
+}

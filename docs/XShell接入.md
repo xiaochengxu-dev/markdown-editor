@@ -1,0 +1,254 @@
+# XShell 接入
+
+本文说明「墨匣 XNote」如何作为应用装进 **XShell v0.2**（Windows 宿主：Rust + WebView2），
+以及在没有壳时（浏览器 / PWA / file://）每一处能力如何降级。
+
+- 壳的契约以 `D:\work\xiaozhai-dev\docs\xshell-v0.2-能力契约.md` 为准（bridge 0.2，含 §18 实现偏差登记）；
+  本文只写**本应用用到的部分**与自己的口径。
+- 应用侧的桥接层是 `web/js/host.js`（全局单例 `window.XMarkHost`），模拟壳是 `web/js/shell-mock.js`。
+- 设计取舍见 `docs/产品与架构.md` §7；验收步骤见 `docs/验收清单.md` 的「XShell」一节。
+
+---
+
+## 1. manifest 契约
+
+`web/manifest.webmanifest` 同时是 PWA 清单和 XShell 的应用描述：壳只在安装时读同一份文件，
+不认第二个打包格式。
+
+```json
+{
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "x_shell": {
+    "min_shell_version": "0.2",
+    "permissions": ["fs.dir.external", "window.frameless", "clipboard", "notify"]
+  }
+}
+```
+
+| 字段 | 值 | 为什么 |
+|---|---|---|
+| `start_url` / `scope` / `id` | `./` 相对路径 | 既能装在站点根，也能装进任意子路径；壳会校验 start_url 与 manifest 同源 |
+| `min_shell_version` | `"0.2"` | 用到 v0.2 的 `fs.dir.pick` / `fs.readRange` / `win.chrome`；v0.1 壳应在安装前拒绝，而不是装完再逐项报错 |
+| `permissions` | 4 项（见 §2） | 声明是**权限上限**，用户批准后才进授权表；未声明的能力即使壳支持也调不到 |
+| `display` | `standalone` + `display_override` | 独立窗口；壳里同样生效 |
+| `theme_color` / `background_color` | `#0B0C0E` | 与 XUI 暗色底一致，启动不白闪 |
+
+**权限是硬上限**：`permissions` 列表之外的能力一律 `EPERM`。改这个列表 = 新版本，
+已安装用户需要走「检查更新 → 重新审批」，不能静默扩权。
+
+### 1.1 申请这 4 项的理由
+
+| 权限 | 用途 | 不批会怎样 |
+|---|---|---|
+| `fs.dir.external` | 选择本地文件夹，**只读**导入 `.md`（`fs.dir.pick` 的外部 grant） | 导入按钮只剩浏览器 File 选择器；编辑与保存不受影响（私有目录是基线权限） |
+| `window.frameless` | 去掉系统标题栏，用应用内 32px 标题栏（拖动/最小化/最大化/关闭走 `win.chrome`） | 保留系统标题栏；页面隐藏窗口按钮，其余功能不变 |
+| `clipboard` | 复制 Markdown / HTML（浏览器 `navigator.clipboard` 在 WebView2 里不可靠） | 退回 `navigator.clipboard`，失败时提示手动选中复制 |
+| `notify` | 导入完成 / 导出完成 / 长任务结束的系统通知 | 只剩应用内 Toast；后台窗口时收不到提醒 |
+
+### 1.2 明确不申请的能力
+
+| 不申请 | 原因 |
+|---|---|
+| `fs.own` | **基线权限**，免声明、安装即得；文档持久化只依赖它，声明了反而让人以为可以拒绝 |
+| `win.overlay` | 编辑器的所有界面都在主窗口内；浮层（透明置顶穿透）对写作工具是干扰，还要额外的逃生舱设计 |
+| `hotkey.global` | 全局快捷键会抢别的应用的按键；写作工具的快捷键只在窗口内生效更符合预期 |
+| `fs.dir.request` | 那是「壳创建共享目录」的申请模型；本应用只需要用户亲自选一个已有目录（`fs.dir.pick`） |
+| `win.create` / `media.*` / `ev.publish` | 单窗口 Markdown 编辑器用不到多窗口与媒体流；不申请就少一份审计面 |
+| `net.proxy` / `sys.*` | 壳的占位权限，未实现；也不符合「本地优先、无远端」的定位 |
+
+---
+
+## 2. 能力 → 用途 → 权限 → 降级
+
+能力判定**只看 `sys.info.caps`**（`caps.some(c => c.name === X)`），不比较版本号。
+`host.js` 暴露 `has(name)` / `hasPerm(name)` / `capabilities()`，UI 用它们决定按钮的可用性。
+
+| 能力 | 用途 | 所需权限 | 缺失 / 失败时的行为 |
+|---|---|---|---|
+| `sys.info` | 判定宿主、壳版本、桥版本、已批权限、私有目录 grant、`window.__XSHELL__.chrome` | 会话内（基线） | 视为浏览器；存储走 IndexedDB，状态栏标「浏览器」 |
+| `fs.dirs` | 找到 `source === "own"` 的 grant（`apps/<app_id>/data`） | 基线 `fs.own` | 视为壳异常：**降级 IndexedDB 并在状态栏标明**，不静默丢数据 |
+| `fs.list` | 列文档目录、扫描 `docs/` 重建索引、列出 `exports/` | `fs.own` | 库初始化失败：显示错误码 + 重试，不进入「空库」假象 |
+| `fs.read` | 读 `library.json` / `docs/<id>.md` / `settings.json`（≤32MB/次） | `fs.own` | 单篇读失败：该文档标记「读取失败」，其它文档照常 |
+| `fs.write` | 写正文 → 再写 `library.json`（先正文后索引） | `fs.own` | 状态栏「保存失败（重试）」+ Toast 说明 code；不阻塞继续编辑 |
+| `fs.stat` | 判断文件/目录是否存在、重建索引时取大小 | `fs.own` | 不存在按「首次运行」处理；其它错误按失败上报 |
+| `fs.mkdir` | 首次运行时建 `docs/`、`exports/` | `fs.own` | 建目录失败：该功能降级（例如导出只下载、不写 `exports/`），并提示 code |
+| `fs.remove` | 删除文档、清理 `exports/`、撤销窗口后的补偿清理 | `fs.own` | 删除失败：文档保留 + Toast；不假装已删 |
+| `fs.dir.pick` | 选一个本地文件夹，递归扫描 `.md` **只读导入** | `fs.dir.external` | 未获批 `EPERM`；浏览器下降级 File System Access / `input webkitdirectory` |
+| `fs.readRange` | 超过 `fs.read` 上限的大文件分段读（4MB/次） | `fs.own` | 一律先 `read`，`ETOOLARGE` 才切 `readRange`；两者都失败则提示「文件过大」 |
+| `win.chrome` | 无边框标题栏：`start_drag` / `minimize` / `toggle_maximize` / `close`（另有 `start_resize`） | `window.frameless` | 隐藏自绘窗口按钮，保留系统标题栏 |
+| `clipboard`（权限） | 壳放行 `navigator.clipboard` 写剪贴板 | `clipboard` | 退回 `document.execCommand("copy")`；再失败给「手动复制」提示 |
+| `notify`（权限） | 系统通知（导入完成 / 导出完成） | `notify` | 只有 Toast；不申请浏览器通知权限也能用 |
+
+### 2.1 三个必须记住的不变量
+
+1. **页面永远拿不到绝对路径**：所有文件操作都是 `grant_id` + 相对路径；`display_path` 只用于显示，
+   不允许拿来拼路径。
+2. **外部目录只读**：导入 = 把内容**复制进库**，原目录一个字节都不改。壳 v0.2 不支持写外部目录，
+   我们也不假装支持（不提供「另存到原目录」）。
+3. **失败要响**：任何桥调用失败都归一化成 `{code, message}`，UI 显示 code；不允许「静默成功」
+   或把失败吞成空结果。
+
+---
+
+## 3. `fs.own` 数据布局
+
+壳为每个应用创建私有目录，grant 的 `source === "own"`：
+
+```text
+<DataRoot>/apps/<app_id>/data/          # fs.own 的授权根（grant_id）
+├── library.json                         # 文档索引（DocMeta[]，不含正文）
+├── settings.json                        # 应用设置（字号/行宽/自动保存/默认模式/主题偏好）
+├── docs/
+│   ├── d-<时间戳36><随机>.md            # 纯 Markdown 正文，可直接被别的编辑器打开
+│   └── ...
+└── exports/
+    ├── <标题>-<时间戳>.md               # 导出兜底（WebView2 下载被拦时内容不丢）
+    └── <标题>-<时间戳>.html
+```
+
+| 文件 | 内容 | 写入时机 |
+|---|---|---|
+| `library.json` | `{ version: 1, docs: DocMeta[], lastOpenId }`；`DocMeta` 只有 id/title/时间戳/pinned/words | 新建、重命名、删除、置顶、每次保存后（在正文之后写） |
+| `docs/<id>.md` | 纯 Markdown，UTF-8，无 BOM | 输入停止 800ms 的自动保存、`Ctrl+S`、失焦、`visibilitychange`、关窗前 |
+| `settings.json` | 应用设置；XUI 自己的外观偏好仍在 XUI 的键里，不混用 | 设置项变化时 |
+| `exports/<name>` | 导出副本 | 每次导出（成功后再写，失败不影响下载） |
+
+**写库顺序：先正文，后索引。** 正文写失败时索引不变（旧内容仍在）；索引写失败时正文已落盘，
+下次启动扫描 `docs/` 可以按文件名重建标题。反过来（先索引后正文）会留下「列表里有、正文是空」的坏状态。
+
+**重建索引**：`library.json` 缺失/损坏但 `docs/*.md` 存在时，按文件名派生标题重建，
+并在状态栏提示「已从 docs/ 重建索引（N 篇）」。重建只做一次，不覆盖用户后来的改名。
+
+浏览器 / PWA 下的对应物：
+
+| 形态 | 索引 | 正文 | 设置 |
+|---|---|---|---|
+| 浏览器 / PWA | IndexedDB `xnote` v1 `kv(library)` | IndexedDB `bodies` | `kv(settings)` |
+| `file://` | localStorage | localStorage | localStorage |
+| XShell | `library.json` | `docs/<id>.md` | `settings.json` |
+
+---
+
+## 4. 错误码与展示口径
+
+壳的桥调用失败统一 `reject({code, message})`，`host.js` 会转成带 `code` 的 `Error`。
+**判断逻辑只认 code，message 只用于展示**（message 可能带壳版本差异的措辞）。
+
+| code | 触发场景 | UI 展示 | 用户可做什么 |
+|---|---|---|---|
+| `EAUTH` | token 失效 / 窗口与 token 不匹配 | 状态栏「会话已失效」 | 重开应用（壳会重新注入会话） |
+| `EPERM` | 能力未获批、grant 不存在、外部目录未授权、浮层/热键配额 | 「没有权限（EPERM）」+ 具体能力名 | 壳面板 → 应用 → 权限详情里批准/重新审批 |
+| `EROFS` | 对 `mode=ro` 的目录写入 | 「该目录是只读的（EROFS）」 | 只能导入，不能另存回原目录 |
+| `EINVAL` | 相对路径含 `..` / 盘符 / UNC / 保留名 / ADS；参数非法 | 「参数不合法（EINVAL）」 | 换文件名 / 重新选择文件夹 |
+| `ENOENT` | 文件或目录不存在；外部目录被移动（带 `data.grant_stale`） | 「文件不存在（ENOENT）」，stale 时加「目录已移动，请重新选择」 | 重新选目录 / 重建索引 |
+| `ETOOLARGE` | `fs.read`/`fs.write` >32MB；`fs.readRange` >4MB；`ev.publish` >64KB | 「文件过大（ETOOLARGE）」 | 大文件先拆；或换更小的文件 |
+| `EUNSUPPORTED` | 壳不认识的能力 / 命令（v0.1 壳遇到 v0.2 能力） | 「当前壳版本不支持（EUNSUPPORTED）」+ 需要 v0.2 | 升级 XShell |
+| `EIO` | 底层 IO / DB 异常 | 「读写失败（EIO）」，可重试 | 重试；仍失败看 `%USERPROFILE%\XShellData\audit\` |
+| `EBUSY` | 同一应用已有进行中的 `fs.dir.pick` | 「目录选择框已经打开了」 | 先处理已打开的对话框 |
+| `ECONFLICT` | 全局快捷键被占用 | 「快捷键被其它程序占用」 | 本应用不使用全局快捷键，正常不会出现 |
+
+两个容易写错的契约细节（v1 实现时踩过，已修）：
+
+1. **取消不是错误**：`fs.dir.pick` 的用户取消是 `resolve({ cancelled: true })`，不是 reject。
+   `host.js` 只把 `EUSER_CANCEL`（以及上面的 cancelled 回包）当取消；`ENOENT`（尤其是带
+   `data.grant_stale` 的外部目录被移动）是**真实失败**，必须让用户看到「目录已移动，请重新选择」，
+   否则会被静默吞成「用户取消了」。
+2. **能力（capability）≠ 权限（permission）**：`sys.info.caps` 只列能力；`clipboard` / `notify`
+   在 `granted_perms` 里。判断能不能用只能 `hasPerm(name)`，`has(name)` 对这两个永远是 false；
+   `capabilities()` 里用 `kind: "permission"` 标出来，自检页按这一列判断。
+
+展示纪律：
+
+- 状态栏显示「动作 + code」，例如 `保存失败 · EPERM`；Toast 给一句人话 + 下一步；
+- 不把 `message` 里的绝对路径透传到界面（壳的 message 本身已规避，但我们也不拼）；
+- `host-check.html` 的调用日志保留最近 N 条（时间戳 / 能力 / code / 耗时），排障时直接截图给壳侧。
+
+---
+
+## 5. 自检：`host-check.html` 与模拟壳
+
+### 5.1 页面做什么
+
+`host-check.html` 是独立页面（不加载编辑器），逐项探测并显示：
+
+| 区块 | 内容 | 通过标准 |
+|---|---|---|
+| 运行环境 | 宿主类型（XShell / 浏览器 / file://）、壳版本、桥版本、是否模拟壳、SW 是否接管 | 与预期一致；壳里显示 `XShell 0.2.x · 桥 0.2` |
+| 能力清单 | `sys.info.caps` 逐项「可用 / 缺失」 | 编辑器关心的 13 项在壳 v0.2 里全「可用」（壳还会多列几项本应用不用的新能力，标为「未知能力」）；浏览器里全「缺失」且不报错 |
+| 私有目录 | `fs.dirs` → own grant → 写一个探针文件 → 读回 → 删除 | 读写一致；失败显示 code |
+| 外部目录 | `fs.dir.pick` → `fs.list` → 读一个 `.md` | 只读业务；未获批时 `EPERM` 且不弹框 |
+| 窗口 | `win.chrome` 四项动作（点按钮才执行，最小化/关闭有确认） | 动作真实生效；缺失时按钮禁用并显示原因 |
+| 剪贴板 / 通知 | 写一段测试文本 / 发一条测试通知 | 成功或明确的 code |
+| 调用日志 | 每次调用的时间、能力、结果 | 可复制（排障用） |
+
+**自检页不修改真实文档库**：私有目录探针写在 `host-check/probe.txt` 这类临时路径，结束后删除。
+
+### 5.2 模拟壳（没有 XShell 时）
+
+在 URL 上加参数即可让页面以为自己在壳里（`web/js/shell-mock.js` 实现）：
+
+```text
+http://127.0.0.1:8790/host-check.html?mock=xshell
+http://127.0.0.1:8790/host-check.html?mock=xshell&perms=all
+```
+
+| 参数 | 作用 |
+|---|---|
+| `mock=xshell`（也可 `mock=1`） | 注入与真壳同形状的 `window.__XSHELL__`；`sys.info` 带 `caps` / `granted_perms` / `dirs` |
+| `perms=all` | 额外批准 `window.frameless`（默认批准 `fs.own` / `fs.dir.external` / `clipboard` / `notify`） |
+
+模拟壳的口径：
+
+- **真壳优先**：页面里已有 `window.__XSHELL__` 时直接返回，不覆盖；
+- **私有目录**：`localStorage`（键前缀 `xnote-mock-fs:`），刷新不丢、换浏览器丢；
+- **外部目录**：返回一个只读 grant（`mock-ext`），里面预置 3 篇示例 Markdown，用来验证「导入 → 复制进库」；
+- **窗口控制**：`win.chrome` 是空实现（不会真的动窗口），无边框开关由 `perms` 控制；
+- **只用于开发与自检**：正式页面不会自动开启；上线后普通用户看不到模拟壳的痕迹。
+
+### 5.3 在壳里安装 / 卸载 / 验证持久化
+
+安装：
+
+1. 起本地服务（`node tools/serve.mjs` → `http://127.0.0.1:8790/`）或直接用线上地址；
+2. XShell 托盘 → 面板 → **安装应用** → 填 URL。壳会请求页面并自动发现 `<link rel="manifest">`；
+3. 审批页批准 `fs.dir.external` / `window.frameless` / `clipboard` / `notify`
+   （看到不认识的权限会被列入「本版壳不识别」且不阻断安装，这是壳的前向兼容）；
+4. 打开应用：窗口无系统标题栏（若批了 `window.frameless`），左上角显示品牌与「本地优先 · 无需登录」。
+
+验证持久化（这是本项目最关键的壳内验收）：
+
+1. 新建一篇文档，写一段话，等状态栏显示「已保存」；
+2. 记录标题，然后**关闭应用窗口**（不是最小化）；
+3. 从面板重新打开 → 文档仍在、内容一致、`lastOpenId` 回到上次那篇；
+4. 打开「能力自检」→ 私有目录区块显示 `apps/<app_id>/data` 的 grant 可读，探针读写一致；
+5. 关掉整个壳（托盘退出）再启动 → 内容仍在新窗口里（数据在壳的 Data Root，不在 WebView2 缓存里）。
+
+卸载：
+
+1. XShell 面板 → 应用右键 → 卸载；
+2. 壳吊销会话 → 清 WebView2 分区 → 删 `apps/<app_id>/` → 删注册记录（零残留）；
+3. 卸载**会删除文档库**。需要保留就先导出：文档库 → 导出 `.md`，或先复制
+   `<DataRoot>\apps\<app_id>\data\docs\` 整个目录（正文就是普通 Markdown）。
+
+升级 manifest（新增权限 / 改 min_shell_version）：
+
+- 壳面板 → 该应用 → **检查更新** → 重新审批新增权限 → 重开窗口；
+- 不重新审批的话，新能力会一直 `EPERM`，这是壳的实时授权语义，不是 bug。
+
+---
+
+## 6. 兼容与已知边界
+
+| 场景 | 行为 |
+|---|---|
+| v0.1 壳装本应用 | `min_shell_version: "0.2"` 在安装前拒绝；若强行装（改 manifest）会失去外部导入/无边框/大文件读，UI 会逐项降级并提示升级 |
+| v0.2 壳 + 旧版应用 | 旧 `sys.info` 解析不受影响（只多了字段）；本应用不依赖旧字段被移除 |
+| 壳不落地资源 | 离线能力完全靠站内 `sw.js`；壳删除 WebView2 分区后需联网重新预缓存 |
+| WebView2 下载 | 可能被策略拦；导出同时写 `exports/` 就是为了兜住这种情况（WebView2 导出失败时提示去 `exports/` 取） |
+| 多实例 | 壳保证单实例；应用不处理跨实例并发（同一浏览器多标签用 `BroadcastChannel("xnote-sync")`，最后写入为准并提示另一处已更新） |
+| 大文件 | `fs.read` 上限 32MB；超过时先试 `fs.readRange` 分段读；仍失败就明确提示「文件过大，暂不支持整体编辑」 |
+
+排障顺序：先看 `host-check.html` 的能力清单与调用日志 → 再看状态栏/Toast 的 code →
+最后看 `<DataRoot>\audit\shell-YYYYMMDD.jsonl`（只记元数据，不含文档内容）。

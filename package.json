@@ -1,0 +1,18 @@
+{
+  "name": "xnote-markdown-editor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "墨匣 XNote — 本地优先的 Markdown 编辑器（PWA + XShell 宿主适配，零构建）",
+  "license": "MIT",
+  "scripts": {
+    "serve": "node tools/serve.mjs",
+    "check": "node scripts/check.mjs",
+    "verify": "node scripts/verify.mjs",
+    "test": "node scripts/check.mjs && node scripts/verify.mjs",
+    "vendor:sync": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/sync-vendor.ps1",
+    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-icons.ps1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,17 @@
+# 依赖与临时目录（本仓库零运行时依赖，这些只服务本地工具）
+node_modules/
+.tmp-vendor/
+.tmp/
+.screenshots/
+*.log
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 本地覆盖（发布脚本 / 调试）
+.env
+.env.local
+tools/.deploy-local.ps1
