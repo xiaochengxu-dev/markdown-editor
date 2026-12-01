@@ -42,9 +42,13 @@
 
 ![公式、Mermaid 与表格在同一篇文档里](docs/screenshots/editor-rich.png)
 
-| XShell 模拟壳（无边框窗口） | 能力自检 |
+| 真 XShell（无边框窗口 + 私有目录） | 能力自检 |
 |---|---|
-| ![模拟壳](docs/screenshots/xshell-mock.png) | ![host-check](docs/screenshots/host-check.png) |
+| ![真壳](docs/screenshots/xshell-real.png) | ![host-check](docs/screenshots/host-check.png) |
+
+> 真壳截图是 XShell 0.2.0 release 安装线上地址后的实际窗口：标题栏 `XShell · 无边框`、状态栏
+> `XShell 0.2.0 · 桥 0.2`、文档落在 `apps/<app_id>/data/docs/<id>.md`，关窗重开内容仍在。
+> 模拟壳截图见 [docs/验收记录.md](docs/验收记录.md) §5。
 
 > 截图都是本机实测（Chrome 158 / headless，见 [docs/验收记录.md](docs/验收记录.md)）。模拟壳是 `?mock=xshell&perms=all`
 > 的浏览器降级环境，用来在没有 Windows 壳的机器上验证同一条代码路径。
