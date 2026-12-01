@@ -135,6 +135,10 @@
     return hh + ":" + mm;
   }
 
+  function syncDocumentTitle(title) {
+    document.title = (title || "未命名文档") + " — 墨匣 XNote";
+  }
+
   function shortId(id) {
     return String(id || "").replace(/^d-/, "").slice(0, 8);
   }
@@ -426,6 +430,7 @@
         state.doc = meta;
         state.dirty = false;
         state.savedAt = Date.now();
+        syncDocumentTitle(meta.title);
         setSaveState("saved", "已保存 · " + formatClock(state.savedAt));
         if (meta.title && $("docTitle") && document.activeElement !== $("docTitle")) {
           $("docTitle").value = meta.title;
@@ -489,7 +494,7 @@
 
     $("emptyState").hidden = true;
     $("docTitle").value = meta.title;
-    document.title = (meta.title || "未命名文档") + " — 墨匣 XNote";
+    syncDocumentTitle(meta.title);
     setSaveState("saved", meta.updatedAt ? "已保存 · " + formatClock(meta.updatedAt) : "已保存");
     updateStats(content);
     renderOutline(content);
@@ -560,6 +565,7 @@
     if (state.doc && state.doc.id === id) {
       state.doc = next;
       $("docTitle").value = next.title;
+      syncDocumentTitle(next.title);
     }
   }
 
@@ -1709,6 +1715,7 @@
         if (!state.doc) return;
         global.XMarkStore.saveDoc(state.doc.id, { title: title.value }).then(function (meta) {
           state.doc = meta;
+          syncDocumentTitle(meta.title);
           library.render(global.XMarkStore.listDocs(), meta.id);
         }).catch(function () {});
       }, 500);
@@ -1723,6 +1730,7 @@
       if (state.doc && title.value.trim() !== state.doc.title) {
         global.XMarkStore.saveDoc(state.doc.id, { title: title.value }).then(function (meta) {
           state.doc = meta;
+          syncDocumentTitle(meta.title);
           library.render(global.XMarkStore.listDocs(), meta.id);
         }).catch(function () {});
       }
