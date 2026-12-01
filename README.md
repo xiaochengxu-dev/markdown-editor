@@ -3,11 +3,11 @@
 **本地优先、无登录、零构建的 Markdown 编辑器**：浏览器里是 PWA，装进 **XShell** 后是能读写本地目录、
 无边框、离线秒开的 Windows 桌面应用——同一份静态代码。
 
-> 在线地址：**https://markdown.xiaozhai.dev/**（**规划地址**，尚未发布；部署流程见
-> [docs/发布与运维.md](docs/发布与运维.md)，完成首次发布后才可对外引用）
+> 在线地址：**https://markdown.xiaozhai.dev/**（已上线；push 到 `main` 由
+> [webhook.xiaozhai.dev](https://webhook.xiaozhai.dev/) 自动发布，流程见 [docs/发布与运维.md](docs/发布与运维.md)）
 >
-> 实现状态：**未上线**。能不能发以 `npm test`（语法 + 静态站门禁）和
-> [docs/验收清单.md](docs/验收清单.md) 的勾选状态为准——两者都过了才算发布完成。
+> 实现状态：**已上线**（2026-12-01 首次发布，build `20261201T054413Z-8fcf869`）。发布门禁是
+> `npm test`（语法 + 静态站门禁），运营验收以 [docs/验收清单.md](docs/验收清单.md) 为准。
 
 - 设计真源：[docs/产品与架构.md](docs/产品与架构.md)（实现偏离必须回写它的「实现偏差登记」）
 - 壳接入细节：[docs/XShell接入.md](docs/XShell接入.md)
@@ -214,7 +214,7 @@ git push origin main
 
 ## 已知边界
 
-- **未上线**：`https://markdown.xiaozhai.dev/` 是规划地址；首次发布前不要把它当可用链接。
+- **已上线，但没有 CDN 之外的缓存层**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希。
 - **无账号/云同步**：v1 不做多设备同步；跨设备靠导出/复制 `docs/`。后续若做，独立项目（WebDAV/对象存储）。
 - **无协作**：同一浏览器多标签用 `BroadcastChannel` 提示并发，最后写入为准；不做合并。
 - **离线取决于 SW**：壳不落地资源；清掉 WebView2 分区或换设备后需要联网重新预缓存。

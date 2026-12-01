@@ -92,15 +92,25 @@ else
 fi
 
 wh_step "7/7 线上自校验"
-remote_build=$(curl -fsS --max-time 25 "https://$SITE_HOST/build.json?nocache=$STAMP" \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).buildId||""))}catch{process.stdout.write("")}})')
+# 先落盘再 grep，不要把 curl 直接接 grep -q：
+# pipefail + grep -q 命中即退会让 curl 报 "Failure writing output to destination"（exit 23），
+# 整条 if 被判失败——线上明明已经发布成功，却把作业标红。
+VERIFY_TMP=$(mktemp -d)
+trap 'rm -rf "$VERIFY_TMP"' EXIT
+
+curl -fsS --max-time 25 "https://$SITE_HOST/build.json?nocache=$STAMP" -o "$VERIFY_TMP/build.json"
+remote_build=$(node -e 'const fs=require("fs");try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).buildId||""))}catch{process.stdout.write("")}' "$VERIFY_TMP/build.json")
 if [ "$remote_build" != "$WH_BUILD_ID" ]; then
   wh_die "线上 build.json 不是本次构建（期望 $WH_BUILD_ID，实际 ${remote_build:-空}）"
 fi
-if ! curl -fsS --max-time 25 "https://$SITE_HOST/sw.js?nocache=$STAMP" | grep -q "const VERSION = \"$WH_BUILD_ID\";"; then
+
+curl -fsS --max-time 25 "https://$SITE_HOST/sw.js?nocache=$STAMP" -o "$VERIFY_TMP/sw.js"
+if ! grep -q "const VERSION = \"$WH_BUILD_ID\";" "$VERIFY_TMP/sw.js"; then
   wh_die "线上 sw.js 的 VERSION 不是本次 build-id"
 fi
-if ! curl -fsS --max-time 25 "https://$SITE_HOST/?nocache=$STAMP" | grep -q "name=\"build-id\" content=\"$WH_BUILD_ID\""; then
+
+curl -fsS --max-time 25 "https://$SITE_HOST/?nocache=$STAMP" -o "$VERIFY_TMP/index.html"
+if ! grep -q "name=\"build-id\" content=\"$WH_BUILD_ID\"" "$VERIFY_TMP/index.html"; then
   wh_die "线上首页的 build-id meta 不是本次构建"
 fi
 code=$(http_status "https://$SITE_HOST/")
