@@ -6,8 +6,9 @@
 > 在线地址：**https://markdown.xiaozhai.dev/**（已上线；push 到 `main` 由
 > [webhook.xiaozhai.dev](https://webhook.xiaozhai.dev/) 自动发布，流程见 [docs/发布与运维.md](docs/发布与运维.md)）
 >
-> 实现状态：**已上线**（2026-12-01 首次发布，build `20261201T054413Z-8fcf869`）。发布门禁是
-> `npm test`（语法 + 静态站门禁），运营验收以 [docs/验收清单.md](docs/验收清单.md) 为准。
+> 实现状态：**已上线**（2026-12-01 首次发布，之后每次 push 自动换 build；当前版本看
+> <https://markdown.xiaozhai.dev/build.json>）。发布门禁是 `npm test`（语法 + 静态站门禁），
+> 运营验收以 [docs/验收清单.md](docs/验收清单.md) 为准，真壳实测见 [docs/验收记录.md](docs/验收记录.md) §10。
 
 - 设计真源：[docs/产品与架构.md](docs/产品与架构.md)（实现偏离必须回写它的「实现偏差登记」）
 - 壳接入细节：[docs/XShell接入.md](docs/XShell接入.md)
