@@ -1,0 +1,17 @@
+# 文本统一 LF（Windows 检出时也不要把 vendored 产物改写掉）
+* text=auto eol=lf
+
+# vendored 三方代码：保持上游字节原样，不做 EOL 转换、不做语言统计
+web/vendor/** -text -linguist-vendored
+
+# 二进制
+*.png binary
+*.ico binary
+*.jpg binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+
+# Shell 脚本必须 LF（否则在 mf01 上 bash 会报 $'\r'）
+*.sh text eol=lf
