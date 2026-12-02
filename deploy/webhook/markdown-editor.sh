@@ -2,7 +2,7 @@
 # markdown-editor.sh — 墨匣 XNote（纯静态 PWA）发布流水线
 #
 # 唯一真源：应用仓库 deploy/webhook/markdown-editor.sh
-# 安装位置：xiaozhai-dev-webhook 仓库 projects/markdown-editor.sh（内容保持一致，别两边各改一份）
+# 安装位置：xiaochengxu-dev/webhook 仓库 projects/markdown-editor.sh（内容保持一致，别两边各改一份）
 #
 # 触发：push 到 xiaochengxu-dev/markdown-editor 的 main（webhookd 校验 HMAC 后入队，worker 串行执行）
 # 产物：https://markdown.xiaochengxu.dev

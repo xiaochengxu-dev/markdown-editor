@@ -1,6 +1,6 @@
 # 墨匣 XNote 发布流水线（webhook.xiaochengxu.dev）
 
-本目录是**流水线源码**：`markdown-editor.sh` 会被安装到 `xiaozhai-dev-webhook` 仓库的
+本目录是**流水线源码**：`markdown-editor.sh` 会被安装到 `xiaochengxu-dev/webhook` 仓库的
 `projects/markdown-editor.sh`，由 mf01 上的 webhook worker 串行执行。
 
 > 为什么源文件放在应用仓库而不是直接改 webhook 仓库：
