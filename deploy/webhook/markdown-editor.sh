@@ -159,35 +159,58 @@ wh_step "8/8 线上自校验"
 # 先落盘再 grep，不要把 curl 直接接 grep -q：
 # pipefail + grep -q 命中即退会让 curl 报 "Failure writing output to destination"（exit 23），
 # 整条 if 被判失败——线上明明已经发布成功，却把作业标红。
+#
+# 同理，**入口的短时抖动也不该判死发布**：2026-12-02 两次作业（本仓 12:40、ui 12:42）
+# 分别撞上 frp 隧道重连窗口，一次是 `curl: (92) HTTP/2 stream ... INTERNAL_ERROR`，
+# 一次是 502；重新入队后同一个 sha 一次通过。真挂了的话四次也拿不到 200，所以
+# 自校验统一走「强制 HTTP/1.1 + 有限次重试」，重试完仍失败才算真失败。
 VERIFY_TMP=$(mktemp -d)
 trap 'rm -rf "$VERIFY_TMP"' EXIT
 
-curl -fsS --max-time 25 "https://$SITE_HOST/build.json?nocache=$STAMP" -o "$VERIFY_TMP/build.json"
+# --http1.1：入口的 HTTP/2 在重连窗口会直接 INTERNAL_ERROR（curl exit 92），换 1.1 绕开；
+# --retry-all-errors：连 502/5xx 一起重试（默认只重试连接层错误），共 5 次尝试。
+verify_curl() {
+  curl -fsS --http1.1 --retry 4 --retry-delay 2 --retry-all-errors --max-time 25 "$@"
+}
+
+# http_status 失败时输出 000（见 lib/common.sh）；这里按「4 次内拿到 200」重试，
+# 其它状态码不掩盖——重试完原样交给下面的断言，404 该红还是红。
+verify_status() {
+  local code="" i
+  for i in 1 2 3 4; do
+    code=$(http_status "$1")
+    [ "$code" = "200" ] && break
+    sleep 2
+  done
+  printf '%s' "$code"
+}
+
+verify_curl "https://$SITE_HOST/build.json?nocache=$STAMP" -o "$VERIFY_TMP/build.json"
 remote_build=$(node -e 'const fs=require("fs");try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).buildId||""))}catch{process.stdout.write("")}' "$VERIFY_TMP/build.json")
 if [ "$remote_build" != "$WH_BUILD_ID" ]; then
   wh_die "线上 build.json 不是本次构建（期望 $WH_BUILD_ID，实际 ${remote_build:-空}）"
 fi
 
-curl -fsS --max-time 25 "https://$SITE_HOST/sw.js?nocache=$STAMP" -o "$VERIFY_TMP/sw.js"
+verify_curl "https://$SITE_HOST/sw.js?nocache=$STAMP" -o "$VERIFY_TMP/sw.js"
 if ! grep -q "const VERSION = \"$WH_BUILD_ID\";" "$VERIFY_TMP/sw.js"; then
   wh_die "线上 sw.js 的 VERSION 不是本次 build-id"
 fi
 
-curl -fsS --max-time 25 "https://$SITE_HOST/?nocache=$STAMP" -o "$VERIFY_TMP/index.html"
+verify_curl "https://$SITE_HOST/?nocache=$STAMP" -o "$VERIFY_TMP/index.html"
 if ! grep -q "name=\"build-id\" content=\"$WH_BUILD_ID\"" "$VERIFY_TMP/index.html"; then
   wh_die "线上首页的 build-id meta 不是本次构建"
 fi
-code=$(http_status "https://$SITE_HOST/")
+code=$(verify_status "https://$SITE_HOST/")
 [ "$code" = "200" ] || wh_die "线上首页 HTTP $code"
-mcode=$(http_status "https://$SITE_HOST/manifest.webmanifest")
+mcode=$(verify_status "https://$SITE_HOST/manifest.webmanifest")
 [ "$mcode" = "200" ] || wh_die "线上 manifest HTTP $mcode"
-ccode=$(http_status "https://$SITE_HOST/host-check.html")
+ccode=$(verify_status "https://$SITE_HOST/host-check.html")
 [ "$ccode" = "200" ] || wh_die "线上 host-check.html HTTP $ccode"
 
 # 压缩自校验：gzip_static 生效时响应是「有 Content-Length 的 gzip」，不是 chunked 的实时压缩。
 # 这里只对 gzip 断言（brotli 取决于容器模块，存在与否都不该让发布失败），
 # Content-Length 缺失只告警——文件已发出去了，回滚比留个警告更贵。
-COMP_HEAD=$(curl -sS -o /dev/null -D - --max-time 25 -H 'Accept-Encoding: gzip' \
+COMP_HEAD=$(verify_curl -o /dev/null -D - -H 'Accept-Encoding: gzip' \
   "https://$SITE_HOST/css/app.css?nocache=$STAMP" | tr -d '\r')
 if ! printf '%s\n' "$COMP_HEAD" | grep -qi '^content-encoding: *gzip'; then
   wh_die "线上文本资源没有 gzip（检查 deploy/xiaozhai 的 gzip / gzip_static 与第 6 步预压缩产物）"
