@@ -241,8 +241,11 @@ git push origin main
 ## 已知边界
 
 - **已上线，也没有 CDN**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希；
-  边缘只到香港 nginx（TLS 1.3 + HTTP/2，**没有 HTTP/3**、没有边缘缓存）。协议细节与「为什么先不做 HTTP/3」
-  见 [docs/发布与运维.md](docs/发布与运维.md) §11。
+  边缘只到香港 nginx（TLS 1.3 + HTTP/2 + **HTTP/3**，2026-12-01 14:12 起 `Alt-Svc: h3=":443"`；
+  没有边缘缓存，入口到 mf01 之间仍是 HTTP/1.1 明文）。协议细节见 [docs/发布与运维.md](docs/发布与运维.md) §11。
+- **换域 = 换 origin**：浏览器按 origin 隔离 IndexedDB / SW / localStorage，所以旧域
+  `markdown.xiaozhai.dev` 是**别名**（同一份静态文件、不 301），但**本地库不会跟着域名走**——
+  在新域打开是空库。搬家用「导出 → 导入」，或给两边配同一个远端同步；XShell 里的应用同样按 origin 归属。
 - **无账号/云同步**：v1 不做账号体系；跨设备靠**可选的远端同步**（WebDAV / COS，自己配自己的桶或服务）。
   同步语义是「同一篇只保留一个版本」：两端都改同一篇时，你的版本保留，另一版另存成「（冲突 …）」文档——不做逐行合并。
 - **远端需要能跨域**：同步/图床是站点页面直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。
