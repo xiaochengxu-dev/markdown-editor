@@ -3,11 +3,11 @@
 **本地优先、无登录、零构建的 Markdown 编辑器**：浏览器里是 PWA，装进 **XShell** 后是能读写本地目录、
 无边框、离线秒开的 Windows 桌面应用——同一份静态代码。
 
-> 在线地址：**https://markdown.xiaozhai.dev/**（已上线；push 到 `main` 由
-> [webhook.xiaozhai.dev](https://webhook.xiaozhai.dev/) 自动发布，流程见 [docs/发布与运维.md](docs/发布与运维.md)）
+> 在线地址：**https://markdown.xiaochengxu.dev/**（已上线；push 到 `main` 由
+> [webhook.xiaochengxu.dev](https://webhook.xiaochengxu.dev/) 自动发布，流程见 [docs/发布与运维.md](docs/发布与运维.md)）
 >
 > 实现状态：**已上线**（2026-12-01 首次发布，之后每次 push 自动换 build；当前版本看
-> <https://markdown.xiaozhai.dev/build.json>）。发布门禁是 `npm test`（语法 + 静态站门禁），
+> <https://markdown.xiaochengxu.dev/build.json>）。发布门禁是 `npm test`（语法 + 静态站门禁），
 > 运营验收以 [docs/验收清单.md](docs/验收清单.md) 为准，真壳实测见 [docs/验收记录.md](docs/验收记录.md) §10。
 
 - 设计真源：[docs/产品与架构.md](docs/产品与架构.md)（实现偏离必须回写它的「实现偏差登记」）
@@ -183,7 +183,7 @@ tools/                     serve.mjs（本地服务）· mock-webdav.mjs（测�
 | 同步加密（可选） | WebCrypto AES-GCM + PBKDF2 | 密钥只在本机；远端只存密文，口令我方不可恢复 |
 | 图片外链（可选） | COS 预签名 PUT（浏览器直接签） | 零后端；默认关闭，不配就退回 base64 内嵌 |
 | 图标 | 一个 SVG 视觉源 + 脚本生成栅格 | 二进制不进手改流程 |
-| 发布 | GitHub push → webhook.xiaozhai.dev → mf01 rsync + nginx | 复用组织既有 CI/CD，不为一个静态站引入新基础设施 |
+| 发布 | GitHub push → webhook.xiaochengxu.dev → mf01 rsync + nginx | 复用组织既有 CI/CD，不为一个静态站引入新基础设施 |
 
 **为什么不用 muya（MarkText 的编辑器内核）**：muya 0.2 只提供 ESM 源码，要跑起来必须引入打包器
 （Next/Vite），于是发布不再是 rsync，也不再能在 `file://` 打开自检页。本项目要的是「push → rsync → nginx」
@@ -218,7 +218,7 @@ tools/                     serve.mjs（本地服务）· mock-webdav.mjs（测�
 
 ```text
 git push origin main
-  → GitHub webhook（https://webhook.xiaozhai.dev/hooks/github，HMAC）
+  → GitHub webhook（https://webhook.xiaochengxu.dev/hooks/github，HMAC）
   → mf01 worker 认领 → projects/markdown-editor.sh
       同步仓库 → 门禁（node scripts/check.mjs && node scripts/verify.mjs）
       → 注入 build-id（build.json / sw.js VERSION / 页面 meta）

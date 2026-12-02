@@ -34,7 +34,7 @@
  *   所以 localhost / 127.0.0.1 / [::1] 仍然走「导航网络优先 + 资源 SWR」——
  *   线上不跑这条分支，本地保持改完就能看到。
  *
- * VERSION 由发布流水线（webhook.xiaozhai.dev）整行替换成 build-id，每次发布都换缓存名，
+ * VERSION 由发布流水线（webhook.xiaochengxu.dev）整行替换成 build-id，每次发布都换缓存名，
  * 旧的 activate 时清掉。本地手工改时保持递增即可。**这一行是流水线的替换锚点，不要合并到别的行。**
  * 新 worker 不自动 skipWaiting：等页面 js/pwa.js 发消息后再接管，
  * 避免「旧页面 + 新缓存」错配成白屏。

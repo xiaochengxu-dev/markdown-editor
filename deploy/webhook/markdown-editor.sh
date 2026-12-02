@@ -5,7 +5,7 @@
 # 安装位置：xiaozhai-dev-webhook 仓库 projects/markdown-editor.sh（内容保持一致，别两边各改一份）
 #
 # 触发：push 到 xiaochengxu-dev/markdown-editor 的 main（webhookd 校验 HMAC 后入队，worker 串行执行）
-# 产物：https://markdown.xiaozhai.dev
+# 产物：https://markdown.xiaochengxu.dev
 # 落地：mf01 ~/zhai-demo/nginx/html/markdown-editor（容器 zhai-demo-router 的 www 目录）
 #
 # 步骤（与 docs/发布与运维.md 一一对应）：
@@ -38,7 +38,7 @@ LIVE_DIR="${LIVE_DIR:-$HOME/zhai-demo/nginx/html/markdown-editor}"
 CONF_DIR="${CONF_DIR:-$HOME/zhai-demo/nginx/conf.d}"
 CONF_NAME="${CONF_NAME:-90-markdown-editor.conf}"
 CONTAINER="${CONTAINER:-zhai-demo-router}"
-SITE_HOST="${SITE_HOST:-markdown.xiaozhai.dev}"
+SITE_HOST="${SITE_HOST:-markdown.xiaochengxu.dev}"
 WS="${WORKSPACE:-$WH_HOME/workspaces/markdown-editor}"
 BACKUP_DIR="$WH_HOME/state/backups"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)

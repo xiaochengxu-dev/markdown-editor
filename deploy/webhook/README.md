@@ -1,4 +1,4 @@
-# 墨匣 XNote 发布流水线（webhook.xiaozhai.dev）
+# 墨匣 XNote 发布流水线（webhook.xiaochengxu.dev）
 
 本目录是**流水线源码**：`markdown-editor.sh` 会被安装到 `xiaozhai-dev-webhook` 仓库的
 `projects/markdown-editor.sh`，由 mf01 上的 webhook worker 串行执行。
@@ -12,7 +12,7 @@
 
 ```
 git push origin main
-  → GitHub webhook：https://webhook.xiaozhai.dev/hooks/github（HMAC-SHA256）
+  → GitHub webhook：https://webhook.xiaochengxu.dev/hooks/github（HMAC-SHA256）
   → 香港 nginx → frps → mf01 webhookd（只校验+入队）→ worker 串行认领
   → projects/markdown-editor.sh
       1 同步仓库               git fetch + checkout 本次 sha + clean
@@ -45,15 +45,15 @@ git push origin main
   "repo_url": "https://github.com/xiaochengxu-dev/markdown-editor.git",
   "branch": "main",
   "pipeline": "markdown-editor",
-  "description": "墨匣 XNote（纯静态 Markdown 编辑器 PWA）→ https://markdown.xiaozhai.dev",
+  "description": "墨匣 XNote（纯静态 Markdown 编辑器 PWA）→ https://markdown.xiaochengxu.dev",
   "env": {
-    "SITE_HOST": "markdown.xiaozhai.dev"
+    "SITE_HOST": "markdown.xiaochengxu.dev"
   }
 }
 ```
 
 - receiver 10 秒热加载注册表（排队中的作业按新配置读），worker 每个作业重新读；
-- `env.SITE_HOST` 会注入流水线，脚本里用 `${SITE_HOST:-markdown.xiaozhai.dev}` 兜底。
+- `env.SITE_HOST` 会注入流水线，脚本里用 `${SITE_HOST:-markdown.xiaochengxu.dev}` 兜底。
 
 ### 2.2 独立密钥
 
@@ -92,7 +92,7 @@ tools/register-github-hook.sh xiaochengxu-dev/markdown-editor <HOOK_SECRET_MARKD
 
 | 字段 | 值 |
 |---|---|
-| Payload URL | `https://webhook.xiaozhai.dev/hooks/github` |
+| Payload URL | `https://webhook.xiaochengxu.dev/hooks/github` |
 | Content type | `application/json` |
 | Secret | `HOOK_SECRET_MARKDOWN_EDITOR` 的值 |
 | Events | Just the push event |
@@ -113,7 +113,7 @@ ls ~/zhai-demo/nginx/conf.d/                 # 90-markdown-editor.conf 首次由
 ```
 
 香港入口 / frp 隧道 / DNS 都复用已有子域泛域方案，**新增本子域不需要改 DNS、香港或 frpc**。
-如果 8088 的 Host 分发没配 `markdown.xiaozhai.dev`，公网会 404 —— 那是 router 层的事，
+如果 8088 的 Host 分发没配 `markdown.xiaochengxu.dev`，公网会 404 —— 那是 router 层的事，
 不是流水线失败，看 `docker logs --tail 50 zhai-demo-router`。
 
 ## 3. 手工预演（不发布）
@@ -152,7 +152,7 @@ bash ~/webhook/bin/ctl.sh retry-failed           # 重跑所有失败作业
 | 投递 202 但线上没变 | 队列积压 / worker 挂了 | `ctl.sh status`；`journalctl -u webhook-worker` |
 | 作业在门禁失败 | 本地 `npm test` 能复现 | 修完再推；**不要**注释掉门禁来「先发上去」 |
 | 作业在线上自校验失败 | 线上 build.json / sw.js 没更新 | 看第 5、6 步日志；检查 rsync 目标目录与 vhost root 是否指向同一个 |
-| 静态文件换了但页面还是旧的 | 浏览器/服务商缓存，或 SW 没换版本 | 先 `curl -I https://markdown.xiaozhai.dev/build.json` 看 `Cache-Control: no-store` |
+| 静态文件换了但页面还是旧的 | 浏览器/服务商缓存，或 SW 没换版本 | 先 `curl -I https://markdown.xiaochengxu.dev/build.json` 看 `Cache-Control: no-store` |
 
 ## 5. 回滚
 

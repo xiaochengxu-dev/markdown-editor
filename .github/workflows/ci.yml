@@ -1,7 +1,7 @@
 # 墨匣 XNote · CI
 #
 # 为什么这么短：仓库零依赖、零构建，门禁就是两个 Node 脚本。
-# CI 只回答「这次提交能不能发」——静态判断，不部署；部署走 webhook.xiaozhai.dev（见 docs/发布与运维.md）。
+# CI 只回答「这次提交能不能发」——静态判断，不部署；部署走 webhook.xiaochengxu.dev（见 docs/发布与运维.md）。
 # 不跑 npm ci：没有 dependencies，也没有 lockfile，装了反而在掩盖「偷偷加了依赖」这件事。
 name: CI
 
