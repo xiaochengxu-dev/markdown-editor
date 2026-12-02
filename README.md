@@ -31,7 +31,7 @@
 | 外观 | XUI 四轴：明暗 × 6 皮肤 × 3 密度 × 3 动效；编辑器字号/行宽/字体/打字机模式 |
 | PWA | 可安装、断网可写、离线打开深链、发布后 build-id 自动换版 |
 | 宿主 | XShell 能力探测与降级、私有目录持久化、外部文件夹只读导入、无边框标题栏、系统通知、`host-check.html` 自检 |
-| 云同步（可选） | 远端二选一：自建 **WebDAV** / **腾讯云 COS**；手动同步 + 保存后自动同步；两端都改同一篇时**保留你的版本**、另一版存成「（冲突 …）」文档；删除以墓碑传播；可选**端到端加密**（远端只存密文） |
+| 云同步（可选） | 远端二选一：自建 **WebDAV** / **腾讯云 COS**；手动同步 + 保存后自动同步（30s 节流）；两端都改同一篇时**保留你的版本**、另一版存成「（冲突 …）」文档（文档库与设置里都能看到、可一键打开）；删除以墓碑传播；可选**端到端加密**（远端只存密文） |
 | 图片 | 配了 COS 就把粘贴/拖入的图片传到自己桶里并写外链（3MB 图不会再让 `.md` 变成 4MB base64）；没配则退回内嵌，行为不变 |
 
 快捷键（部分）：`Ctrl+S` 保存 · `Ctrl+N` 新建 · `Ctrl+K` 命令面板 · `Ctrl+F`/`Ctrl+H` 查找/替换 ·
@@ -100,7 +100,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
 | `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV，70 条断言） |
-| `npm run test:e2e` | 浏览器端到端验收（30 条断言；需本机 Chrome + `npm i --no-save puppeteer-core`，见下文） |
+| `npm run test:e2e` | 浏览器端到端验收（38 条断言，含冲突副本、同步状态面板；需本机 Chrome + `npm i --no-save puppeteer-core`） |
 | `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
 | `npm run vendor:sync` | 从参考仓库同步 XUI / Vditor 到 `web/vendor/`（Windows PowerShell 5.1+ / PowerShell 7 均可） |
 | `npm run icons` | 由 `web/icons/icon.svg` 生成全部栅格图标（System.Drawing，脚本兼容 5.1 与 7） |
@@ -245,7 +245,8 @@ git push origin main
   见 [docs/发布与运维.md](docs/发布与运维.md) §11。
 - **无账号/云同步**：v1 不做账号体系；跨设备靠**可选的远端同步**（WebDAV / COS，自己配自己的桶或服务）。
   同步语义是「同一篇只保留一个版本」：两端都改同一篇时，你的版本保留，另一版另存成「（冲突 …）」文档——不做逐行合并。
-- **远端需要能跨域**：浏览器里同步/图床是站点直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。壳里 0.3 的 `net.fetch` 可以绕开这条限制，但需要壳升级 + 新增权限声明（本轮未做）。
+- **远端需要能跨域**：同步/图床是站点页面直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。
+  壳里**暂时也绕不过去**：XShell 0.3 的 `net.fetch` 只接受 `GET`/`POST`（`src/main.rs` 的 method 白名单硬编码）且响应只收文本/JSON，而同步要 `PUT`/`DELETE`、图床要传二进制。要彻底解决需要壳新增写能力（例如 `net.put`），或直接用支持 CORS 的远端（COS 就支持）。
 - **无协作**：同一浏览器多标签用 `BroadcastChannel` 提示并发，最后写入为准；不做合并。
 - **离线取决于 SW**：壳不落地资源；清掉 WebView2 分区或换设备后需要联网重新预缓存。
 - **大文件**：`fs.read` 上限 32MB，超过走 `fs.readRange` 分段；仍失败会明确提示，而不是截断。

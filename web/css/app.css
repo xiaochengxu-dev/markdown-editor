@@ -1349,6 +1349,22 @@ body {
   margin-top: var(--s-3);
 }
 
+/* 冲突副本列表：一行一个按钮，长标题截断但不丢信息（title 里保留全文） */
+.app-conflict-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  align-items: center;
+}
+
+.app-conflict-item {
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  justify-content: flex-start;
+}
+
 .app-settings-kv b#syncStateText {
   font-weight: var(--t-weight-medium);
 }

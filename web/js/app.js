@@ -1448,8 +1448,11 @@
   /* ---------------- 远端存储：云同步 + 图床 ---------------- */
 
   var SYNC_IDLE_MS = 2500;
+  var AUTO_SYNC_GAP_MS = 30000;
   var syncTimer = null;
   var syncRunning = null;
+  var lastAutoSyncAt = 0;
+  var lastSyncAt = 0;
   var HTTP_SCHEME = "http";
   /** 「不保存到本机」时，密钥只活在这个对象里：调用方通过 remoteCfg() 与磁盘上的设置合并使用。 */
   var volatileRemote = { davPass: "", cosId: "", cosKey: "", encPass: "" };
@@ -1500,6 +1503,41 @@
 
   function hasRemote() { return !!remoteCfg(); }
 
+  /** 冲突副本是 sync.js 生成的普通文档，标题形如「原文 (冲突 20261202-1830)」——用标题识别，不额外存状态。 */
+  function conflictDocs() {
+    return global.XMarkStore.listDocs().filter(function (d) {
+      return /[（(]冲突 /.test(String((d && d.title) || ""));
+    });
+  }
+
+  /** 设置面板与状态栏共用的一行摘要：远端 / 上次同步 / 设备 / 冲突数。 */
+  function syncStateLine(st) {
+    var parts = [remoteLabel()];
+    var at = (st && st.lastSyncAt) || lastSyncAt;
+    if (at) parts.push("上次同步 " + formatClock(at));
+    if (st && st.deviceId) parts.push("设备 " + shortId(st.deviceId));
+    var conflicts = conflictDocs().length;
+    if (conflicts) parts.push("冲突副本 " + conflicts);
+    return parts.join(" · ");
+  }
+
+  /** 只看冲突副本：把文档库搜索词设成「冲突」，比弹一个一次性列表更好用（可继续搜索/编辑/删除）。 */
+  function showConflicts() {
+    var list = conflictDocs();
+    if (!list.length) {
+      if (global.XUI && global.XUI.ui) global.XUI.ui.toast("没有冲突副本", { type: "info" });
+      return;
+    }
+    var sidebar = $("sidebar");
+    if (sidebar && sidebar.classList.contains("is-hidden")) toggleSidebar();
+    var box = $("docSearch");
+    if (box) {
+      box.value = "冲突";
+      try { box.dispatchEvent(new Event("input", { bubbles: true })); } catch (err) { /* 忽略 */ }
+      if ($("docSearchClear")) $("docSearchClear").hidden = false;
+    }
+  }
+
   function remoteLabel() {
     var r = (state.settings && state.settings.remote) || {};
     if (r.kind === "webdav") return "WebDAV · " + (r.webdav.baseUrl || "未填写");
@@ -1534,6 +1572,48 @@
       }
       return global.XMarkRemote.url(cfg, key);
     });
+  }
+
+  /** 设置面板里的冲突副本列表：最多列 5 条，点一下直接打开那篇。 */
+  function paintConflictList() {
+    var box = $("conflictList");
+    if (!box) return;
+    var list = conflictDocs();
+    box.textContent = "";
+    if (!list.length) {
+      var empty = document.createElement("span");
+      empty.className = "xui-field-hint";
+      empty.textContent = "没有冲突副本。";
+      box.appendChild(empty);
+      return;
+    }
+    list.slice(0, 5).forEach(function (doc) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "xui-btn is-sm is-ghost app-conflict-item";
+      btn.textContent = doc.title;
+      btn.title = "打开这篇冲突副本";
+      btn.addEventListener("click", function () { openDoc(doc.id); });
+      box.appendChild(btn);
+    });
+    if (list.length > 5) {
+      var more = document.createElement("button");
+      more.type = "button";
+      more.className = "xui-btn is-sm is-ghost";
+      more.textContent = "还有 " + (list.length - 5) + " 篇…";
+      more.addEventListener("click", showConflicts);
+      box.appendChild(more);
+    }
+  }
+
+  /** 同步后刷新「设置 → 远端与同步」那几行（对话框没开就什么都不做）。 */
+  function refreshSyncPanel() {
+    var el = $("syncStateText");
+    if (!el) return;
+    global.XMarkStore.loadSyncState().then(function (st) {
+      el.textContent = syncStateLine(st);
+      paintConflictList();
+    }).catch(function () { /* 读不到就保持原样 */ });
   }
 
   /* ------- 同步执行 ------- */
@@ -1590,8 +1670,9 @@
     var el = $("statSync");
     if (!el) return;
     var fallback = kind === "off" ? "未配置同步" : kind === "syncing" ? "同步中…" : kind === "ok" ? "已同步" : kind === "error" ? "同步失败" : "同步";
-    el.textContent = text || fallback;
-    el.title = (text || fallback) + "（点一下立即同步 · 设置里可改远端）";
+    var label = text || fallback;
+    el.textContent = label;
+    el.title = label + (lastSyncAt ? " · 上次同步 " + formatClock(lastSyncAt) : "") + "（点一下立即同步 · 设置里可改远端）";
     el.className = "xui-status-item app-status-btn app-status-sync" +
       (kind === "error" ? " is-error" : kind === "ok" ? " is-ok" : "");
     el.disabled = kind === "syncing";
@@ -1650,13 +1731,17 @@
       if (result.deleted) parts.push("删除 " + result.deleted);
       if (result.conflicts) parts.push("冲突 " + result.conflicts);
       var summary = parts.length ? parts.join(" · ") : "已是最新";
+      lastSyncAt = Date.now();
       paintSyncState("ok", "同步：" + summary);
       if (library) library.render(global.XMarkStore.listDocs(), state.doc && state.doc.id);
       paintStorage();
+      refreshSyncPanel();
       if (result.conflicts && ui) {
         ui.toast("发现 " + result.conflicts + " 处冲突：你的版本保留，另一版存成了「冲突副本」文档", {
           type: "warn",
-          duration: 12000
+          duration: 15000,
+          actionLabel: "查看冲突副本",
+          onAction: showConflicts
         });
       } else if (!options.silent && ui) {
         ui.toast("同步完成：" + summary, { type: "success" });
@@ -1685,8 +1770,14 @@
   function scheduleAutoSync() {
     if (!state.settings || !state.settings.remote.autoSync) return;
     if (!remoteCfg()) return;
+    if (syncRunning) return;
+    // 节流：30 秒内已经自动同步过就跳过（手动「立即同步」不受影响）
+    if (Date.now() - lastAutoSyncAt < AUTO_SYNC_GAP_MS) return;
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(function () { runSync({ silent: true }); }, SYNC_IDLE_MS);
+    syncTimer = setTimeout(function () {
+      lastAutoSyncAt = Date.now();
+      runSync({ silent: true });
+    }, SYNC_IDLE_MS);
   }
 
   /* ------- 设置面板：远端与同步 ------- */
@@ -1733,6 +1824,10 @@
           '<div class="xui-field"><span class="xui-field-label">状态</span>',
             '<b id="syncStateText">' + escapeHtml(remoteLabel()) + "</b>",
             '<span class="xui-field-hint" id="syncEncHint">' + (enc.enabled ? "端到端加密：已开启（远端只存密文）" : "端到端加密：未开启") + escapeHtml(volatileHint) + "</span>",
+          "</div>",
+          '<div class="xui-field"><span class="xui-field-label">冲突副本</span>',
+            '<div class="app-conflict-list" id="conflictList"></div>',
+            '<span class="xui-field-hint">两端都改同一篇时，你的版本保留，另一版变成这里的一篇文档；点开可以逐段取舍。</span>',
           "</div>",
         "</div>",
         '<div class="app-remote-panel" data-remote-panel="webdav"' + (kind === "webdav" ? "" : " hidden") + ">",
@@ -1815,8 +1910,8 @@
 
     if (stateEl) {
       global.XMarkStore.loadSyncState().then(function (st) {
-        if (!st || !st.lastSyncAt) return;
-        stateEl.textContent = remoteLabel() + " · 上次同步 " + formatClock(st.lastSyncAt);
+        stateEl.textContent = syncStateLine(st);
+        paintConflictList();
       }).catch(function () { /* 读不到就保持默认文案 */ });
     }
 
@@ -1927,7 +2022,7 @@
         syncBtn.disabled = true;
         runSync({ silent: false }).then(function () {
           syncBtn.disabled = false;
-          if (stateEl) stateEl.textContent = remoteLabel() + " · 刚刚同步过";
+          refreshSyncPanel();
         });
       });
     }

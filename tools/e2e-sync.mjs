@@ -217,6 +217,11 @@ async function configureWebdav(page, host) {
   await page.waitForSelector(".xui-dialog-body #setRemoteKind", { timeout: 10000 });
   await page.select("#setRemoteKind", "webdav");
   await page.waitForSelector('.xui-dialog-body [data-remote-panel="webdav"]:not([hidden])', { timeout: 5000 });
+  // 先清空再输入：page.type 是「追加」，第二次配置会把旧地址拼在后面（实测拼出过 host 重复）
+  await page.evaluate(() => {
+    const el = document.getElementById("setDavBase");
+    if (el) el.value = "";
+  });
   await page.click("#setDavBase");
   await page.type("#setDavBase", host, { delay: 5 });
   await page.select("#setDavScheme", "http");
@@ -365,6 +370,21 @@ try {
     const dirty = await page.evaluate(() => (window.XMarkApp && XMarkApp.state.dirty));
     check("刷新后没有残留未保存状态", dirty === false);
   }
+  // 收尾：把「已发布的 build」与页面 meta 对齐（真实发布也是这样三处同源）。
+  // 不对齐的话，后面新建的页面会一直检测到「有新版本」并自动刷新，把 evaluate 的上下文刷掉。
+  await run(process.execPath, ["scripts/inject-build-id.mjs", "--root", WEB, "--build-id", "e2e-build-B", "--commit", "e2e"]);
+  await sleep(1500);
+  for (let i = 0; i < 3; i += 1) {
+    const meta = await page.evaluate(() => (document.querySelector('meta[name="build-id"]') || {}).content).catch(() => null);
+    if (meta === "e2e-build-B") break;
+    await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById("app") && document.getElementById("app").getAttribute("data-ready") === "1", { timeout: 20000 }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById("app") && document.getElementById("app").getAttribute("data-editor-ready") === "1", { timeout: 25000 }).catch(() => {});
+    await sleep(800);
+  }
+  const alignedMeta = await page.evaluate(() => (document.querySelector('meta[name="build-id"]') || {}).content).catch(() => null);
+  check("页面 build 与 build.json 对齐（后续步骤不会再被换版打断）", alignedMeta === "e2e-build-B", String(alignedMeta));
+
   /* ---------- C. 配置页 + 云同步 ---------- */
   console.log("\n[C] 设置页配置 WebDAV：测试连接 → 立即同步");
   const savedCfg = await configureWebdav(page, "127.0.0.1:" + DAV_PORT);
@@ -393,6 +413,23 @@ try {
     try { return Object.keys(JSON.parse(remoteIndex || "{}").docs || {}).length; } catch (err) { return 0; }
   })();
   check("远端出现 index.json 且包含文档", remoteDocCount > 0, remoteIndex.slice(0, 160));
+
+  // 设置面板要能回答「上次什么时候同步的、是哪台设备、有没有冲突」
+  const panelReady = await page
+    .waitForFunction(() => {
+      const el = document.getElementById("syncStateText");
+      return !!el && /上次同步/.test(el.textContent || "");
+    }, { timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  check("设置里显示上次同步时间", panelReady);
+  const panel = await page.evaluate(() => {
+    const el = document.getElementById("syncStateText");
+    const list = document.getElementById("conflictList");
+    return { state: el ? el.textContent : "", conflicts: list ? list.innerText : null };
+  });
+  check("状态行带设备号", /设备 /.test(panel.state), panel.state);
+  check("冲突副本区已渲染（空态文案）", panel.conflicts !== null && /没有冲突副本/.test(panel.conflicts || ""), String(panel.conflicts));
 
   await closeDialog(page).catch(() => {});
 
@@ -477,6 +514,59 @@ try {
   }
   check("拉回来的正文里有第一台设备写的标记", fetched.some((text) => (text || "").indexOf(marker) >= 0), JSON.stringify(after2.titles));
   await closeDialog(pageB).catch(() => {});
+
+  /* ---------- F. 冲突副本：两台设备改同一篇 → 保留本地 + 另存冲突副本 ---------- */
+  console.log("\n[F] 两台设备改同一篇：冲突副本出现在文档库与设置里");
+  const docIdA = await page.evaluate(async (m) => {
+    const docs = XMarkStore.listDocs();
+    for (const d of docs) {
+      const text = await XMarkStore.readDoc(d.id);
+      if ((text || "").indexOf(m) >= 0) return d.id;
+    }
+    return null;
+  }, marker);
+  check("找得到第一台设备那篇文档", !!docIdA, String(docIdA));
+
+  if (docIdA) {
+    // 用 store 层直接改（这一段验的是同步语义，不是输入链路）
+    const stampA = "A-EDIT-" + Date.now();
+    const stampB = "B-EDIT-" + Date.now();
+    await page.evaluate(async ([id, tag]) => {
+      const text = await XMarkStore.readDoc(id);
+      await XMarkStore.saveDoc(id, { content: text + "\n\n" + tag });
+      await XMarkApp.runSync({ silent: true });
+    }, [docIdA, stampA]);
+
+    await pageB.evaluate(async ([id, tag]) => {
+      const text = await XMarkStore.readDoc(id);
+      await XMarkStore.saveDoc(id, { content: text + "\n\n" + tag });
+    }, [docIdA, stampB]);
+
+    // B 先同步：远端已有 A 的版本，本地又改过 → 冲突
+    await configureWebdav(pageB, "127.0.0.1:" + DAV_PORT);
+    const conflictSync = await pageB.evaluate(async () => {
+      const result = await XMarkApp.runSync({ silent: false });
+      if (!result) return { null: true };
+      return { ok: result.ok, code: result.code, message: result.message, conflicts: result.conflicts, pushed: result.pushed, pulled: result.pulled, errors: result.errors };
+    });
+    check("B 同步时检测到 1 处冲突", conflictSync && conflictSync.conflicts === 1, JSON.stringify(conflictSync));
+
+    const conflictListText = await pageB.evaluate(async () => {
+      // 等设置面板把「上次同步 / 冲突副本」刷出来
+      for (let i = 0; i < 30; i += 1) {
+        const list = document.getElementById("conflictList");
+        if (list && /冲突/.test(list.innerText || "") && !/没有冲突副本/.test(list.innerText || "")) return list.innerText;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      const list = document.getElementById("conflictList");
+      return list ? "TIMEOUT: " + list.innerText : "NO_PANEL";
+    });
+    check("设置里列出了冲突副本", /冲突/.test(conflictListText) && !/没有冲突副本/.test(conflictListText), conflictListText);
+
+    const libHasConflict = await pageB.evaluate(() =>
+      XMarkStore.listDocs().some((d) => /[（(]冲突 /.test(String(d.title || ""))));
+    check("文档库里也看得到冲突副本", libHasConflict);
+  }
 
   /* ---------- F. 控制台无报错 ---------- */
   const errs = (page.__logs || []).filter((line) => !/favicon|404 \(Not Found\)/.test(line));
