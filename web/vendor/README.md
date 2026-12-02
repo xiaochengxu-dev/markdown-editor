@@ -5,7 +5,7 @@
 
 | 目录 | 上游 | 版本 | 许可证 | 用途 |
 |---|---|---|---|---|
-| `xui/` | [xiaozhai-dev/ui](https://github.com/xiaozhai-dev/ui) | 1.0.0 | MIT（见 `xui/LICENSE`） | 设计系统：令牌、布局、组件、主题/密度/动效引擎、内联图标 |
+| `xui/` | [xiaochengxu-dev/ui](https://github.com/xiaochengxu-dev/ui) | 1.0.0 | MIT（见 `xui/LICENSE`） | 设计系统：令牌、布局、组件、主题/密度/动效引擎、内联图标 |
 | `vditor/` | [Vditor](https://github.com/Vanessa219/vditor)（npm `vditor`） | 3.11.3 | MIT（见 `vditor/LICENSE`） | Markdown 编辑器内核（IR/SV/预览）+ Lute + KaTeX + Mermaid + highlight.js |
 
 ## 同步方式

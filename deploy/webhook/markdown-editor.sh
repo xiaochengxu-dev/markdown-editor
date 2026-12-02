@@ -4,7 +4,7 @@
 # 唯一真源：应用仓库 deploy/webhook/markdown-editor.sh
 # 安装位置：xiaozhai-dev-webhook 仓库 projects/markdown-editor.sh（内容保持一致，别两边各改一份）
 #
-# 触发：push 到 xiaozhai-dev/markdown-editor 的 main（webhookd 校验 HMAC 后入队，worker 串行执行）
+# 触发：push 到 xiaochengxu-dev/markdown-editor 的 main（webhookd 校验 HMAC 后入队，worker 串行执行）
 # 产物：https://markdown.xiaozhai.dev
 # 落地：mf01 ~/zhai-demo/nginx/html/markdown-editor（容器 zhai-demo-router 的 www 目录）
 #
@@ -25,7 +25,7 @@
 # 可用覆盖（排障 / 预发用）：LIVE_DIR CONF_DIR CONF_NAME CONTAINER SITE_HOST WORKSPACE
 # 手工 dry-run（只构建不发布，在 mf01 上）：
 #   WH_DRY_RUN=1 WH_HOME=$HOME/webhook WH_PROJECT=markdown-editor \
-#   WH_REPO=xiaozhai-dev/markdown-editor WH_REF=refs/heads/main \
+#   WH_REPO=xiaochengxu-dev/markdown-editor WH_REF=refs/heads/main \
 #   WH_SHA=$(git -C ~/webhook/workspaces/markdown-editor rev-parse HEAD) \
 #   WH_BUILD_ID=manual-$(date -u +%Y%m%dT%H%M%SZ) bash projects/markdown-editor.sh
 set -euo pipefail

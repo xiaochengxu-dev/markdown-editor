@@ -2285,7 +2285,7 @@
       '<p class="xui-field-hint">数据只存在本机：浏览器 IndexedDB 或 XShell 应用私有目录。没有账号、没有云端、没有遥测。</p>',
       '<div class="app-about-links">',
         '<a class="xui-btn is-sm" href="./host-check.html" target="_blank" rel="noopener">能力自检</a>',
-        '<span class="xui-field-hint">源码：github.com/xiaozhai-dev/markdown-editor</span>',
+        '<span class="xui-field-hint">源码：github.com/xiaochengxu-dev/markdown-editor</span>',
       "</div>"
     ].join("");
     global.XUI.ui.dialog({

@@ -41,8 +41,8 @@ git push origin main
 
 ```json
 "markdown-editor": {
-  "repo": "xiaozhai-dev/markdown-editor",
-  "repo_url": "https://github.com/xiaozhai-dev/markdown-editor.git",
+  "repo": "xiaochengxu-dev/markdown-editor",
+  "repo_url": "https://github.com/xiaochengxu-dev/markdown-editor.git",
   "branch": "main",
   "pipeline": "markdown-editor",
   "description": "墨匣 XNote（纯静态 Markdown 编辑器 PWA）→ https://markdown.xiaozhai.dev",
@@ -85,7 +85,7 @@ scp deploy/webhook/markdown-editor.sh mf01-frp:~/webhook/projects/markdown-edito
 
 ```bash
 # 在能访问 GitHub API 的机器上（token 需要 repo admin:repo_hook 权限）
-tools/register-github-hook.sh xiaozhai-dev/markdown-editor <HOOK_SECRET_MARKDOWN_EDITOR 的值>
+tools/register-github-hook.sh xiaochengxu-dev/markdown-editor <HOOK_SECRET_MARKDOWN_EDITOR 的值>
 ```
 
 或在 GitHub 仓库 Settings → Webhooks → Add webhook：
@@ -123,7 +123,7 @@ ls ~/zhai-demo/nginx/conf.d/                 # 90-markdown-editor.conf 首次由
 ```bash
 cd ~/webhook
 WH_DRY_RUN=1 WH_HOME=$HOME/webhook WH_PROJECT=markdown-editor \
-WH_REPO=xiaozhai-dev/markdown-editor WH_REF=refs/heads/main \
+WH_REPO=xiaochengxu-dev/markdown-editor WH_REF=refs/heads/main \
 WH_SHA=$(git -C workspaces/markdown-editor rev-parse HEAD) \
 WH_BUILD_ID=manual-$(date -u +%Y%m%dT%H%M%SZ) \
 bash projects/markdown-editor.sh
@@ -147,7 +147,7 @@ bash ~/webhook/bin/ctl.sh retry-failed           # 重跑所有失败作业
 | 现象 | 判断 | 处理 |
 |---|---|---|
 | GitHub 投递 403 | secret 与 `~/webhook/.env` 不一致 | 重新对一遍；`sudo systemctl restart webhookd` |
-| 投递 404 | 项目没注册 | 检查 `config/projects.json` 的 `repo` 是否完全一致 |
+| 投递 404 | 项目没注册 | 检查 `config/projects.json` 的 `repo` 是否完全一致（组织/仓库改名后 payload 里的 `full_name` 会变，必须同步） |
 | 投递 202 ignored: ref | 推的不是 main | 正常；要换分支改 `branch` |
 | 投递 202 但线上没变 | 队列积压 / worker 挂了 | `ctl.sh status`；`journalctl -u webhook-worker` |
 | 作业在门禁失败 | 本地 `npm test` 能复现 | 修完再推；**不要**注释掉门禁来「先发上去」 |
