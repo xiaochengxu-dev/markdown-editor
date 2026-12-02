@@ -3,11 +3,12 @@
 **本地优先、无登录、零构建的 Markdown 编辑器**：浏览器里是 PWA，装进 **XShell** 后是能读写本地目录、
 无边框、离线秒开的 Windows 桌面应用——同一份静态代码。
 
-> 在线地址：**https://markdown.xiaochengxu.dev/**（已上线；push 到 `main` 由
+> 在线地址：**https://markdown-editor.xiaochengxu.dev/**（已上线；push 到 `main` 由
 > [webhook.xiaochengxu.dev](https://webhook.xiaochengxu.dev/) 自动发布，流程见 [docs/发布与运维.md](docs/发布与运维.md)）
+> （`markdown.xiaochengxu.dev` 301 到正式入口；旧域 `markdown.xiaozhai.dev` 已下线）
 >
-> 实现状态：**已上线**（2026-12-01 首次发布，之后每次 push 自动换 build；当前版本看
-> <https://markdown.xiaochengxu.dev/build.json>）。发布门禁是 `npm test`（语法 + 静态站门禁），
+> 实现状态：**已上线**（2026-12-01 首次发布，2026-12-02 起发布到香港静态前端；每次 push 自动换 build，
+> 当前版本看 <https://markdown-editor.xiaochengxu.dev/build.json>）。发布门禁是 `npm test`（语法 + 静态站门禁），
 > 运营验收以 [docs/验收清单.md](docs/验收清单.md) 为准，真壳实测见 [docs/验收记录.md](docs/验收记录.md) §10。
 
 - 设计真源：[docs/产品与架构.md](docs/产品与架构.md)（实现偏离必须回写它的「实现偏差登记」）
@@ -222,17 +223,17 @@ git push origin main
   → mf01 worker 认领 → projects/markdown-editor.sh
       同步仓库 → 门禁（node scripts/check.mjs && node scripts/verify.mjs）
       → 注入 build-id（build.json / sw.js VERSION / 页面 meta）
-      → rsync 到 ~/zhai-demo/nginx/html/markdown-editor
-      → 预压缩文本资源（.gz / 可选 .br）
-      → vhost 有变化才 nginx -t/reload（t 不过就回滚）→ 线上 curl 自校验
+      → 预压缩文本资源（lib/precompress.py，产出 .gz）
+      → rsync 到香港 /srv/sites/xiaochengxu/markdown-editor/releases/<build-id>
+      → 切 current 软链 → 线上 curl 自校验（抖动自动重试）
 ```
 
-- 缓存口径：HTML / SW / manifest / build.json / 静态资源全部 `no-cache`，`build.json` 是 `no-store`；
+- 缓存口径：`build.json` 是 `no-store`，`sw.js` 是 `no-cache` + `Service-Worker-Allowed: /`；
+  香港前端给静态资源 7 天 max-age，换版本靠 SW 的条件请求重验证（见 [docs/发布与运维.md](docs/发布与运维.md) §5.1）；
   版本切换靠 build-id（`20261201T031858Z-16d9e0c` 形式），不靠文件名哈希。
-  「不重复下载」由站内 SW 保证：同一个 build-id 内导航缓存优先、资源不回源，换版本才整体重取。
-- 压缩口径：发布时预压缩 + nginx `gzip_static` 直出（省掉每请求的实时压缩）；
-  brotli 取决于容器是否编了 `ngx_brotli`，流水线会按能力追加。
+- 压缩口径：发布时预压缩 + 前端 gzip 直出（省掉每请求的实时压缩）；当前线上只有 gzip（`br=0`）。
 - 发布门禁与本地 `npm test` 是同一条命令；门禁不过就不发布，线上保持上一次成功版本。
+- 回滚 = 把 `current` 软链指回上一个 release，或用上一个 commit 重发一次。
 - 注册、密钥、回滚、排障：[deploy/webhook/README.md](deploy/webhook/README.md) 与
   [docs/发布与运维.md](docs/发布与运维.md)。
 
@@ -241,11 +242,11 @@ git push origin main
 ## 已知边界
 
 - **已上线，也没有 CDN**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希；
-  边缘只到香港 nginx（TLS 1.3 + HTTP/2 + **HTTP/3**，2026-12-01 14:12 起 `Alt-Svc: h3=":443"`；
-  没有边缘缓存，入口到 mf01 之间仍是 HTTP/1.1 明文）。协议细节见 [docs/发布与运维.md](docs/发布与运维.md) §11。
-- **换域 = 换 origin**：浏览器按 origin 隔离 IndexedDB / SW / localStorage，所以旧域
-  `markdown.xiaozhai.dev` 是**别名**（同一份静态文件、不 301），但**本地库不会跟着域名走**——
-  在新域打开是空库。搬家用「导出 → 导入」，或给两边配同一个远端同步；XShell 里的应用同样按 origin 归属。
+  站点托管在香港静态前端（`xiaochengxu-static` 容器，TLS 1.3 + HTTP/2 + HSTS，**没有 HTTP/3**，
+  没有边缘缓存）。协议细节见 [docs/发布与运维.md](docs/发布与运维.md) §11。
+- **换域 = 换 origin**：浏览器按 origin 隔离 IndexedDB / SW / localStorage。旧域 `markdown.xiaozhai.dev`
+  **已下线**，`markdown.xiaochengxu.dev` 301 到正式入口 `markdown-editor.xiaochengxu.dev`；
+  域名换了不会带走本地库，搬家用「导出 → 导入」或给两边配同一个远端同步；XShell 里的应用同样按 origin 归属。
 - **无账号/云同步**：v1 不做账号体系；跨设备靠**可选的远端同步**（WebDAV / COS，自己配自己的桶或服务）。
   同步语义是「同一篇只保留一个版本」：两端都改同一篇时，你的版本保留，另一版另存成「（冲突 …）」文档——不做逐行合并。
 - **远端需要能跨域**：同步/图床是站点页面直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。
@@ -257,8 +258,9 @@ git push origin main
 - **PDF**：走系统打印「另存为 PDF」，不引入 PDF 库。
 - **移动端**：只保证窄屏可用（<900px 折叠侧栏），不提供移动端专属布局。
 - **vendor 不参与语法门禁**：`web/vendor/` 是上游原样代码，升级走 `npm run vendor:sync`。
-- **无手工发布脚本**：webhook 不可用时目前只能按发布文档在 mf01 上手工 rsync；需要 `tools/deploy-xiaozhai.ps1`
-  这类兜底脚本时再补（不在本版交付范围）。
+- **无手工发布脚本**：webhook 不可用时可在 mf01 上手工跑 `deploy_hk_static web markdown-editor <build-id>`
+  （webhook 仓库 `projects/lib/deploy-hk.sh`），或把产物 rsync 进新 release 再切 `current`；
+  手工发布后仍要按自校验口径验一遍。
 
 ---
 
