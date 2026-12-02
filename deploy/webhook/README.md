@@ -92,10 +92,22 @@ tools/register-github-hook.sh xiaochengxu-dev/markdown-editor <HOOK_SECRET_MARKD
 
 | 字段 | 值 |
 |---|---|
-| Payload URL | `https://webhook.xiaochengxu.dev/hooks/github` |
+| Payload URL | `https://webhook.xiaochengxu.dev/hooks/github`（2026-12-02 从 `webhook.xiaozhai.dev` 切过来，旧域仍在线可回切） |
 | Content type | `application/json` |
 | Secret | `HOOK_SECRET_MARKDOWN_EDITOR` 的值 |
 | Events | Just the push event |
+
+> **改已有 hook 时，PATCH 必须把 `content_type` 和 `secret` 一起给**：GitHub 对 `config` 是整体覆盖，
+> 只发 `{"config":{"url":"..."}}` 会把 `content_type` 重置成 `form`、secret 清空。症状很好认——
+> 投递 400 `bad json`（form 编码）或 403 `bad signature`（secret 没了），而 GitHub 侧只显示"投递失败"，
+> 站点静默停更。正确写法（secret 从 mf01 `~/webhook/.env` 取，别写进仓库）：
+>
+> ```bash
+> gh api -X PATCH repos/<owner>/<repo>/hooks/<id> \
+>   -f 'config[url]=https://webhook.xiaochengxu.dev/hooks/github' \
+>   -f 'config[content_type]=json' \
+>   -f "config[secret]=$HOOK_SECRET_MARKDOWN_EDITOR"
+> ```
 
 ### 2.5 首次发布
 
