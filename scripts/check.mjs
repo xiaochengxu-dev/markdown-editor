@@ -12,7 +12,7 @@
  * 覆盖范围：
  *   - web/js/**.js                （排除任意 vendor 目录：三方代码由 tools/sync-vendor.ps1 管）
  *   - web/sw.js                   （Service Worker，发布后会注入 VERSION，语法必须能过）
- *   - tools/serve.mjs             （本地静态服务；package.json 的 serve 直接跑它）
+ *   - tools/**.mjs                （本地服务、mock WebDAV、单测与 e2e 脚本）
  *   - scripts/*.mjs               （本仓库的零依赖工具，含本文件自身）
  *
  * 用法：
@@ -53,7 +53,7 @@ async function collect(dir, exts, { skipVendor = false } = {}) {
 const targets = [
   ...(await collect(join(ROOT, "web", "js"), [".js"], { skipVendor: true })),
   join(ROOT, "web", "sw.js"),
-  join(ROOT, "tools", "serve.mjs"),
+  ...(await collect(join(ROOT, "tools"), [".mjs"])),
   ...(await collect(join(ROOT, "scripts"), [".mjs"])),
 ];
 

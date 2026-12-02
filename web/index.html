@@ -53,7 +53,7 @@
 <body>
 <a class="app-skip" href="#editorRegion">跳到编辑区</a>
 
-<div class="xui-shell app-shell" id="app" data-ready="0">
+<div class="xui-shell app-shell" id="app" data-ready="0" data-editor-ready="0">
   <!-- ── 标题栏：浏览器里是品牌条；XShell 无边框时变成真正的窗口标题栏 ───────── -->
   <header class="xui-titlebar app-titlebar" id="titlebar">
     <img class="app-brand-mark" src="./icons/icon.svg" alt="" width="18" height="18" />
@@ -201,6 +201,13 @@
           <img src="./icons/icon.svg" alt="" width="40" height="40" />
           <p>正在打开本地文档…</p>
         </div>
+
+        <!-- 内核占位：外壳已经就绪，只有 Vditor 的 lute（约 592KB gz）还在下载。
+             以前这里等的是整块 bootScreen，弱网下等于让用户对着空屏等 5 秒。 -->
+        <div class="app-editor-skeleton" id="editorSkeleton" hidden>
+          <p class="app-editor-skeleton-msg" data-skeleton-msg>正在载入编辑器内核…</p>
+          <p class="app-editor-skeleton-hint">首次打开需要下载约 600KB 的内核，之后走本地缓存，断网也能用。</p>
+        </div>
       </div>
 
       <!-- 大纲（inspector） -->
@@ -235,6 +242,7 @@
     <div class="xui-statusbar-group">
       <span class="xui-status-item" id="statMode">即时渲染</span>
       <button class="xui-status-item app-status-btn" id="statStore" type="button" title="存储位置">本地存储</button>
+      <button class="xui-status-item app-status-btn app-status-sync" id="statSync" type="button" title="云同步">同步</button>
       <button class="xui-status-item app-status-btn" id="statShell" type="button" title="运行环境">浏览器</button>
     </div>
   </footer>
@@ -281,6 +289,8 @@
 <script src="./js/shell-mock.js"></script>
 <script src="./js/host.js"></script>
 <script src="./js/store.js"></script>
+<script src="./js/remote.js"></script>
+<script src="./js/sync.js"></script>
 <script src="./js/editor.js"></script>
 <script src="./js/library.js"></script>
 <script src="./js/app.js"></script>

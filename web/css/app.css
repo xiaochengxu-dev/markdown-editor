@@ -694,6 +694,58 @@ body {
   margin: 0;
 }
 
+/* 编辑器内核占位（js/app.js 的 showEditorSkeleton）：
+ * 文档已经打开、外壳已经可交互，只是 Vditor 的 lute（3.5MB → gzip ≈592KB）还在路上。
+ * 和 .app-boot 的区别：层级更低（不吃掉顶栏按钮），文案区分「外壳就绪 / 内核未就绪」。 */
+.app-editor-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  padding: var(--s-6);
+  text-align: center;
+  background: var(--bg-base);
+  color: var(--text-2);
+  font-size: var(--t-small-size);
+}
+
+.app-editor-skeleton[hidden] {
+  display: none;
+}
+
+.app-editor-skeleton::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: app-boot-pulse 1.4s var(--ease) infinite;
+}
+
+.app-editor-skeleton p {
+  margin: 0;
+}
+
+.app-editor-skeleton-msg {
+  max-width: 46ch;
+  line-height: 1.7;
+}
+
+.app-editor-skeleton-hint {
+  max-width: 46ch;
+  font-size: var(--t-micro-size);
+  color: var(--text-3);
+  line-height: 1.7;
+}
+
+.app-editor-skeleton .xui-btn {
+  margin-top: var(--s-2);
+}
+
 /* 大纲 ------------------------------------------------------------------ */
 
 .app-outline {
@@ -1265,6 +1317,40 @@ body {
 .app-status-btn:focus-visible {
   outline: var(--focus-ring-w) solid var(--accent);
   outline-offset: -1px;
+}
+
+/* 同步状态：失败要看得出来，成功别抢眼 */
+.app-status-sync.is-error {
+  color: var(--danger);
+}
+
+.app-status-sync.is-ok {
+  color: var(--text-2);
+}
+
+.app-status-sync:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+/* 远端配置面板（设置对话框里按类型显隐） */
+.app-remote-panel {
+  margin-top: var(--s-3);
+}
+
+.app-remote-panel[hidden] {
+  display: none;
+}
+
+.app-remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+}
+
+.app-settings-kv b#syncStateText {
+  font-weight: var(--t-weight-medium);
 }
 
 /* ==========================================================================

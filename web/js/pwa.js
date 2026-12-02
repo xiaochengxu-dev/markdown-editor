@@ -153,15 +153,71 @@
 
   /* ---------------- 更新 ---------------- */
 
+  /** 有没有「还没落盘」的内容（编辑器正在写）：换版刷新要先问它。 */
+  function isBusy() {
+    var app = global.XMarkApp;
+    if (!app) return false;
+    if (typeof app.hasUnsaved === "function") return !!app.hasUnsaved();
+    return !!(app.state && app.state.dirty);
+  }
+
+  /**
+   * 刷新前先落盘。最多等 1.5 秒；等不到就返回 false——
+   * 宁可「这次先不刷新」，也不要在用户输入到一半时把页面刷掉、把那段内容一起带走。
+   */
+  function flushBeforeReload() {
+    var app = global.XMarkApp;
+    if (!app || typeof app.flushPendingSave !== "function") return Promise.resolve(true);
+    var guard = new Promise(function (resolve) {
+      global.setTimeout(function () { resolve(false); }, 1500);
+    });
+    var flush = Promise.resolve()
+      .then(function () { return app.flushPendingSave("自动换版"); })
+      .then(function () { return true; }, function () { return false; });
+    return Promise.race([flush, guard]);
+  }
+
+  /**
+   * 所有「自动刷新」的唯一入口。
+   *
+   * 为什么不能直接 location.reload()：自动保存是异步的（IndexedDB 事务 / 壳的 fs.write），
+   * reload 不会等它写完；用户正在连续输入时，那段内容甚至一次都没落过盘。
+   */
+  function reloadSafely() {
+    if (reloading) return;
+    flushBeforeReload().then(function (ok) {
+      if (reloading) return;
+      if (!ok) {
+        showBanner("保存失败，已暂停自动刷新。请先手动保存（Ctrl+S）。", [
+          {
+            label: "手动保存",
+            primary: true,
+            onClick: function () {
+              if (global.XMarkApp && typeof global.XMarkApp.saveNow === "function") {
+                global.XMarkApp.saveNow("手动保存");
+              }
+            }
+          },
+          { label: "仍然刷新", ghost: true, onClick: function () { reloading = true; global.location.reload(); } }
+        ]);
+        return;
+      }
+      reloading = true;
+      global.location.reload();
+    }).catch(function () {
+      reloading = true;
+      global.location.reload();
+    });
+  }
+
   function applyUpdate() {
     return global.navigator.serviceWorker.getRegistration().then(function (reg) {
       var target = reg && (reg.waiting || reg.installing);
       if (target) target.postMessage({ type: "SKIP_WAITING" });
-      global.setTimeout(function () {
-        if (!reloading) global.location.reload();
-      }, 2000);
+      // controllerchange 会先走 reloadSafely；这里只是兜底，避免卡在旧页面
+      global.setTimeout(function () { if (!reloading) reloadSafely(); }, 3000);
     }).catch(function () {
-      global.location.reload();
+      reloadSafely();
     });
   }
 
@@ -190,15 +246,20 @@
         return;
       }
       if (reloading) return;
-      reloading = true;
-      global.location.reload();
+      // 新 worker 已接管：换到新页面，但先把没落盘的内容存好
+      reloadSafely();
     });
-    // 等应用真正可用之后再装 Service Worker：首次打开时 10MB 预缓存会和编辑器资源抢带宽/代理，
-    // 让人误以为「打开很慢」。先给用户界面，再在后台离线化。
+    // 等编辑器内核真正就绪（data-editor-ready）之后再装 Service Worker：
+    // 首次打开时 10MB 预缓存会和内核抢带宽/代理，让人误以为「打开很慢」。
+    // 但内核迟迟不就绪（离线首次打开 / 加载失败）也不能永远不注册：
+    // 20 秒后无条件注册，至少让导航与静态资源先进入缓存。
     var started = false;
+    var waited = 0;
     var waitAppReady = global.setInterval(function () {
+      waited += 600;
       var app = document.getElementById("app");
-      if (!app || app.getAttribute("data-ready") !== "1") return;
+      var ready = app && app.getAttribute("data-editor-ready") === "1";
+      if (!ready && waited < 20000) return;
       global.clearInterval(waitAppReady);
       if (started) return;
       started = true;
@@ -250,7 +311,9 @@
     function paint() {
       var bar = ensureBanner();
       bar.textContent = "";
-      bar.appendChild(el("span", "pwa-banner-msg", "新版本已发布，" + left + " 秒后自动刷新。"));
+      var busy = isBusy();
+      bar.appendChild(el("span", "pwa-banner-msg",
+        busy ? "新版本已发布；你正在输入，停手后自动刷新。" : "新版本已发布，" + left + " 秒后自动刷新。"));
       var now = el("button", "xui-btn is-sm is-primary", "立刻刷新");
       now.type = "button";
       now.addEventListener("click", function () {
@@ -269,6 +332,12 @@
     }
     paint();
     countdownTimer = global.setInterval(function () {
+      // 用户正在输入时**只暂停计时**，不打断、也不清空倒计时：
+      // 停手并落盘后自动继续，避免「写到一半被刷走」。
+      if (isBusy()) {
+        paint();
+        return;
+      }
       left -= 1;
       if (left <= 0) {
         cancelCountdown();
@@ -285,7 +354,7 @@
     try { seen = Number(global.sessionStorage.getItem(key) || 0); } catch (e) { seen = 0; }
     if (seen >= 2) {
       showBanner("有新版本，但本页仍是旧缓存，请手动刷新一次。", [
-        { label: "刷新", primary: true, onClick: function () { global.location.reload(); } }
+        { label: "刷新", primary: true, onClick: reloadSafely }
       ]);
       return;
     }
@@ -294,12 +363,12 @@
     emit();
     var sw = global.navigator.serviceWorker;
     if (!sw || typeof sw.getRegistration !== "function") {
-      global.location.reload();
+      reloadSafely();
       return;
     }
     sw.getRegistration().then(function (reg) {
       if (!reg) {
-        global.location.reload();
+        reloadSafely();
         return;
       }
       if (reg.waiting || reg.installing) {
@@ -316,34 +385,45 @@
         }
       }, 200);
     }).catch(function () {
-      global.location.reload();
+      reloadSafely();
     });
   }
 
-  function checkBuild() {
+  /**
+   * 取 /build.json 与页面 meta 比对。返回 {current, next, same, error?}，
+   * 供轮询（忽略返回值）与「检查更新」命令（看返回值）共用。
+   */
+  function checkBuild(opts) {
+    opts = opts || {};
     var current = pageBuildId();
-    if (!current) return;
-    if (!("fetch" in global)) return;
-    fetch("build.json?t=" + Date.now(), { cache: "no-store" }).then(function (res) {
+    if (!current) return Promise.resolve({ current: null, next: null, same: true });
+    if (!("fetch" in global)) return Promise.resolve({ current: current, next: current, same: true });
+    return fetch("build.json?t=" + Date.now(), { cache: "no-store" }).then(function (res) {
       return res && res.ok ? res.json() : null;
     }).then(function (info) {
       var next = info && info.buildId;
-      if (!next || next === current) return;
-      if (countdownId === next) return;
-      if (document.visibilityState === "hidden") {
-        reloadForBuild(next);
-        return;
+      var same = !next || next === current;
+      if (!same) {
+        if (document.visibilityState === "hidden") {
+          // 后台标签页：换版照旧，但同样要先落盘（reloadSafely 负责）
+          reloadForBuild(next);
+        } else if (countdownId !== next) {
+          startCountdown(next);
+        }
       }
-      startCountdown(next);
-    }).catch(function () { /* 404 / 离线：忽略 */ });
+      return { current: current, next: next || current, same: same };
+    }).catch(function () {
+      // 离线 / 404：不是错误，只是「没结论」；manual 时由调用方决定怎么说
+      return { current: current, next: null, same: true, error: true };
+    });
   }
 
   function startBuildWatch() {
     state.buildId = pageBuildId();
     if (!state.buildId) return;
     checkBuild();
-    global.setInterval(checkBuild, BUILD_POLL_MS);
-    global.addEventListener("focus", checkBuild);
+    global.setInterval(function () { checkBuild(); }, BUILD_POLL_MS);
+    global.addEventListener("focus", function () { checkBuild(); });
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") checkBuild();
     });

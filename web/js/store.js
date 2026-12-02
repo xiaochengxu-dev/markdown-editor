@@ -102,6 +102,32 @@
     };
   }
 
+  function str(v) {
+    return String(v == null ? "" : v).trim();
+  }
+
+  /** 从 "https://host/path" 拆出协议与其余部分；也接受只写 "host/path"。 */
+  function splitScheme(value) {
+    var raw = str(value);
+    var cut = raw.indexOf("://");
+    if (cut > 0) {
+      var scheme = raw.slice(0, cut).toLowerCase();
+      return { scheme: scheme === "http" || scheme === "https" ? scheme : "", rest: raw.slice(cut + 3) };
+    }
+    return { scheme: "", rest: raw };
+  }
+
+  function trimSlashes(value) {
+    return str(value).replace(/^\/+/, "").replace(/\/+$/, "");
+  }
+
+  /**
+   * 设置模型。三道保证：
+   *   1. 任何字段都**白名单化**——没列进来的键在读盘时会被丢掉（新功能必须同时改这里和 saveSettings）；
+   *   2. 值都是「可用或回落默认」，不把用户的脏值带进运行期；
+   *   3. remote（远端存储：WebDAV / COS）默认 `kind:"none"`，即**默认零外发**，
+   *      不配置就不存在任何网络请求——这是「本地优先、无云端」承诺的技术兜底。
+   */
   function normalizeSettings(raw) {
     var defaults = {
       version: 1,
@@ -115,6 +141,17 @@
       ui: {
         sidebar: true,
         outline: false
+      },
+      remote: {
+        // none | webdav | cos
+        kind: "none",
+        webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
+        cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
+        enc: { enabled: false, passphrase: "" },
+        /** 「保存到本机」：关掉时只在本会话内存里用，重启就没了。 */
+        remember: true,
+        /** 自动同步：默认关。开了才允许后台请求。 */
+        autoSync: false
       }
     };
     var s = raw && typeof raw === "object" ? raw : {};
@@ -133,6 +170,64 @@
     if (s.ui) {
       out.ui.sidebar = s.ui.sidebar !== false;
       out.ui.outline = !!s.ui.outline;
+    }
+    if (s.remote && typeof s.remote === "object") {
+      var r = s.remote;
+      out.remote.kind = r.kind === "webdav" || r.kind === "cos" ? r.kind : "none";
+      if (r.webdav && typeof r.webdav === "object") {
+        // 协议有两个来源：地址里自带的（用户粘贴了完整 URL）优先，其次是显式选择的 scheme。
+        // 这里曾经只取地址里的协议，导致「地址不带协议 + 手动选 http」被静默改回 https。
+        var parsed = splitScheme(r.webdav.baseUrl);
+        var declared = str(r.webdav.scheme).toLowerCase();
+        out.remote.webdav.scheme = parsed.scheme || (declared === "http" || declared === "https" ? declared : "https");
+        out.remote.webdav.baseUrl = trimSlashes(parsed.rest);
+        out.remote.webdav.user = str(r.webdav.user);
+        out.remote.webdav.pass = str(r.webdav.pass);
+        out.remote.webdav.root = trimSlashes(r.webdav.root) || "xnote";
+      }
+      if (r.cos && typeof r.cos === "object") {
+        out.remote.cos.bucket = str(r.cos.bucket);
+        out.remote.cos.region = str(r.cos.region).toLowerCase().replace(/^cos\./, "");
+        out.remote.cos.prefix = trimSlashes(r.cos.prefix) || "xnote";
+        out.remote.cos.imagePrefix = trimSlashes(r.cos.imagePrefix) || "md-img";
+        out.remote.cos.domain = trimSlashes(splitScheme(r.cos.domain).rest);
+        out.remote.cos.secretId = str(r.cos.secretId);
+        out.remote.cos.secretKey = str(r.cos.secretKey);
+      }
+      if (r.enc && typeof r.enc === "object") {
+        out.remote.enc.enabled = !!r.enc.enabled;
+        out.remote.enc.passphrase = String(r.enc.passphrase == null ? "" : r.enc.passphrase);
+      }
+      out.remote.remember = r.remember !== false;
+      out.remote.autoSync = !!r.autoSync;
+    }
+    return out;
+  }
+
+  /** 同步状态：只存「上次同步时的内容指纹」与墓碑，不进 library.json（避免和文档索引互相污染）。 */
+  function emptySyncState() {
+    return { v: 1, deviceId: "", lastSyncAt: 0, lastResult: null, docs: {}, tombstones: [] };
+  }
+
+  function normalizeSyncState(raw) {
+    var out = emptySyncState();
+    if (!raw || typeof raw !== "object") return out;
+    out.deviceId = str(raw.deviceId);
+    out.lastSyncAt = Number(raw.lastSyncAt) || 0;
+    out.lastResult = raw.lastResult && typeof raw.lastResult === "object" ? raw.lastResult : null;
+    if (raw.docs && typeof raw.docs === "object") {
+      Object.keys(raw.docs).forEach(function (id) {
+        var item = raw.docs[id];
+        if (!item || typeof item !== "object") return;
+        out.docs[id] = { syncedHash: str(item.syncedHash), at: Number(item.at) || 0 };
+      });
+    }
+    if (Array.isArray(raw.tombstones)) {
+      out.tombstones = raw.tombstones.filter(function (t) {
+        return t && typeof t === "object" && str(t.id);
+      }).map(function (t) {
+        return { id: str(t.id), deletedAt: Number(t.deletedAt) || 0 };
+      });
     }
     return out;
   }
@@ -261,6 +356,14 @@
 
   XShellStore.prototype.saveSettings = function (settings) {
     return this.writeJson("settings.json", settings);
+  };
+
+  XShellStore.prototype.loadSyncState = async function () {
+    return normalizeSyncState(await this.readJson("sync.json", null));
+  };
+
+  XShellStore.prototype.saveSyncState = function (state) {
+    return this.writeJson("sync.json", state);
   };
 
   /** 导出兜底：写进私有目录 exports/，返回值只用于 UI 提示，不外泄绝对路径。 */
@@ -402,6 +505,14 @@
     return this.kvSet("settings", settings);
   };
 
+  BrowserStore.prototype.loadSyncState = async function () {
+    return normalizeSyncState(await this.kvGet("sync"));
+  };
+
+  BrowserStore.prototype.saveSyncState = function (state) {
+    return this.kvSet("sync", state);
+  };
+
   BrowserStore.prototype.writeExport = function () {
     return Promise.resolve(null);
   };
@@ -462,6 +573,15 @@
 
   LocalStore.prototype.saveSettings = function (settings) {
     global.localStorage.setItem(this.key("settings"), JSON.stringify(settings));
+    return Promise.resolve(true);
+  };
+
+  LocalStore.prototype.loadSyncState = async function () {
+    return normalizeSyncState(safeJsonParse(global.localStorage.getItem(this.key("sync")), null));
+  };
+
+  LocalStore.prototype.saveSyncState = function (state) {
+    global.localStorage.setItem(this.key("sync"), JSON.stringify(state));
     return Promise.resolve(true);
   };
 
@@ -554,6 +674,8 @@
           removeDoc: async function (id) { if (this.bodies) delete this.bodies[id]; },
           loadSettings: async function () { return normalizeSettings(null); },
           saveSettings: async function () { return true; },
+          loadSyncState: async function () { return normalizeSyncState(null); },
+          saveSyncState: async function () { return true; },
           writeExport: async function () { return null; },
           usage: async function () { return null; }
         };
@@ -730,12 +852,34 @@
     },
 
     async saveSettings(patch) {
+      var pRemote = (patch && patch.remote) || {};
       settings = normalizeSettings(Object.assign({}, settings, patch, {
         editor: Object.assign({}, settings.editor, patch && patch.editor),
-        ui: Object.assign({}, settings.ui, patch && patch.ui)
+        ui: Object.assign({}, settings.ui, patch && patch.ui),
+        remote: Object.assign({}, settings.remote, pRemote, {
+          webdav: Object.assign({}, settings.remote.webdav, pRemote.webdav),
+          cos: Object.assign({}, settings.remote.cos, pRemote.cos),
+          enc: Object.assign({}, settings.remote.enc, pRemote.enc)
+        })
       }));
       await backend.saveSettings(settings);
       return settings;
+    },
+
+    /** 同步状态（内容指纹 / 墓碑 / 设备号）：与 settings 分开存，避免每次同步都重写设置。 */
+    async loadSyncState() {
+      try {
+        return normalizeSyncState(await backend.loadSyncState());
+      } catch (err) {
+        global.console.warn("[store] 读取同步状态失败：", err);
+        return normalizeSyncState(null);
+      }
+    },
+
+    async saveSyncState(state) {
+      var next = normalizeSyncState(state);
+      await backend.saveSyncState(next);
+      return next;
     },
 
     async writeExport(name, text) {

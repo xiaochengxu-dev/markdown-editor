@@ -129,6 +129,8 @@
   var ready = false;
   var readyCallbacks = [];
   var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+  /** 走图床时的上限：不塞进 .md，所以可以比内嵌宽松得多。 */
+  var MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
 
   function whenReady(fn) {
     if (ready) fn();
@@ -159,8 +161,39 @@
 
   /**
    * Vditor 的 upload.handler 语义：返回字符串 = 错误提示；返回 null = 由内核默认上传。
-   * 我们不在上传文件，所以在这里自己把图片转成 data URL 插进正文，然后返回 null 结束流程。
+   * 我们不在上传文件，所以在这里自己把图片转成 Markdown 插进正文，然后返回 null 结束流程。
+   *
+   * 两条路径：
+   *   1. 配了图床（options.onImage 返回 URL）→ 正文写外链，.md 里不再有 base64；
+   *   2. 没配 / 上传失败 → 退回 data URL 内嵌（本地优先的老行为，受 MAX_IMAGE_BYTES 限制）。
+   * 为什么值得区分：3MB 的图变成约 4MB 的 base64 文本，每次自动保存都要把整篇重写一遍。
    */
+  function insertImageMd(file) {
+    var handler = options.onImage;
+    var remote = typeof handler === "function"
+      ? Promise.resolve().then(function () { return handler(file); })
+      : Promise.resolve(null);
+    function embed() {
+      if (file.size > MAX_IMAGE_BYTES) {
+        throw new Error("图片超过 " + Math.round(MAX_IMAGE_BYTES / 1024 / 1024) + "MB，且没有可用的图床（设置 → 远端与同步）");
+      }
+      return fileToDataUrl(file).then(function (data) {
+        return "![" + safeAlt(file.name) + "](" + data + ")";
+      });
+    }
+    return remote.then(function (url) {
+      if (url) return "![" + safeAlt(file.name) + "](" + url + ")";
+      return embed();
+    }, function (err) {
+      // 图床失败要给可读的提示，同时留一条「内嵌」退路：不让人贴了图却什么都没发生
+      if (options.onTip) {
+        options.onTip("图片上传失败（" + ((err && err.message) || err) + "），已改为内嵌到正文");
+      }
+      if (file.size > MAX_IMAGE_BYTES) throw err;
+      return embed();
+    });
+  }
+
   function uploadHandler(files) {
     var list = Array.prototype.slice.call(files || []).filter(function (f) {
       return f && /^image\//.test(f.type || "");
@@ -168,18 +201,15 @@
     if (!list.length) {
       return "目前只支持插入图片（截图粘贴 / 拖拽图片文件）";
     }
-    var tooBig = list.filter(function (f) { return f.size > MAX_IMAGE_BYTES; });
+    var tooBig = list.filter(function (f) { return f.size > MAX_REMOTE_IMAGE_BYTES; });
     if (tooBig.length) {
-      return "图片超过 " + Math.round(MAX_IMAGE_BYTES / 1024 / 1024) + "MB，请先压缩（本地优先，不帮你上传）";
+      return "图片超过 " + Math.round(MAX_REMOTE_IMAGE_BYTES / 1024 / 1024) + "MB，请先压缩";
     }
-    Promise.all(list.map(fileToDataUrl)).then(function (urls) {
-      var md = urls.map(function (url, i) {
-        return "![" + safeAlt(list[i].name) + "](" + url + ")";
-      }).join("\n\n");
-      var ok = insertValue(md + "\n\n");
+    Promise.all(list.map(insertImageMd)).then(function (items) {
+      var ok = insertValue(items.join("\n\n") + "\n\n");
       if (!ok && options.onTip) options.onTip("图片已读取，但插入失败，请把光标放进正文再试");
     }).catch(function (err) {
-      if (options.onTip) options.onTip("读取图片失败：" + (err.message || err));
+      if (options.onTip) options.onTip("插入图片失败：" + (err.message || err));
     });
     return null;
   }
@@ -242,7 +272,7 @@
       image: { isPreview: true },
       upload: {
         accept: "image/*",
-        max: MAX_IMAGE_BYTES,
+        max: MAX_REMOTE_IMAGE_BYTES,
         handler: uploadHandler
       },
       classes: { preview: "vditor-reset" },

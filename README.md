@@ -16,6 +16,7 @@
 - 用户故事与覆盖矩阵：[docs/用户故事.md](docs/用户故事.md)
 - 验收：[docs/验收清单.md](docs/验收清单.md)
 - 参考与取舍：[docs/参考与取舍.md](docs/参考与取舍.md)
+- 性能与云同步评估：[docs/性能与云同步评估.md](docs/性能与云同步评估.md)（实测基线 / 首屏解耦 / 换版不丢字 / Vue 取舍 / 云同步方案）
 
 ---
 
@@ -30,6 +31,8 @@
 | 外观 | XUI 四轴：明暗 × 6 皮肤 × 3 密度 × 3 动效；编辑器字号/行宽/字体/打字机模式 |
 | PWA | 可安装、断网可写、离线打开深链、发布后 build-id 自动换版 |
 | 宿主 | XShell 能力探测与降级、私有目录持久化、外部文件夹只读导入、无边框标题栏、系统通知、`host-check.html` 自检 |
+| 云同步（可选） | 远端二选一：自建 **WebDAV** / **腾讯云 COS**；手动同步 + 保存后自动同步；两端都改同一篇时**保留你的版本**、另一版存成「（冲突 …）」文档；删除以墓碑传播；可选**端到端加密**（远端只存密文） |
+| 图片 | 配了 COS 就把粘贴/拖入的图片传到自己桶里并写外链（3MB 图不会再让 `.md` 变成 4MB base64）；没配则退回内嵌，行为不变 |
 
 快捷键（部分）：`Ctrl+S` 保存 · `Ctrl+N` 新建 · `Ctrl+K` 命令面板 · `Ctrl+F`/`Ctrl+H` 查找/替换 ·
 `Ctrl+Shift+E` 导出 · `Ctrl+Shift+O` 大纲 · `Ctrl+\` 侧栏 · `Ctrl+Shift+L` 明暗。
@@ -96,6 +99,8 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run check` | `node --check` 语法门禁（`web/js/**`、`web/sw.js`、`tools/serve.mjs`、`scripts/*.mjs`） |
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
+| `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV，70 条断言） |
+| `npm run test:e2e` | 浏览器端到端验收（30 条断言；需本机 Chrome + `npm i --no-save puppeteer-core`，见下文） |
 | `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
 | `npm run vendor:sync` | 从参考仓库同步 XUI / Vditor 到 `web/vendor/`（Windows PowerShell 5.1+ / PowerShell 7 均可） |
 | `npm run icons` | 由 `web/icons/icon.svg` 生成全部栅格图标（System.Drawing，脚本兼容 5.1 与 7） |
@@ -145,6 +150,7 @@ web/                        站点本体（线上就是它，原样 rsync）
   sw.js                    Service Worker（应用壳预缓存 + 导航/静态资源策略）
   css/                     app.css / editor.css（Vditor 外观覆盖）/ print.css
   js/                      host.js（宿主适配）· shell-mock.js（模拟壳）· store.js（三适配存储）
+                           remote.js（WebDAV/COS 传输 + v5 签名 + 加密）· sync.js（同步引擎）
                            editor.js · library.js · app.js · pwa.js · host-check.js
   icons/                   icon.svg（唯一视觉源）+ 生成的 192/512/maskable/apple-touch/favicon
   vendor/                  xui/（XUI 设计系统）· vditor/（编辑器内核），均为本地 vendored
@@ -155,7 +161,10 @@ deploy/
   webhook/markdown-editor.sh         发布流水线（安装到 webhook 仓库 projects/）
   webhook/README.md                  注册/安装/回滚步骤
 scripts/                   check.mjs · verify.mjs · inject-build-id.mjs（零依赖 Node）
-tools/                     serve.mjs（本地服务）· sync-vendor.ps1 · gen-icons.ps1
+tools/                     serve.mjs（本地服务）· mock-webdav.mjs（测试用 WebDAV）·
+                           test-sync.mjs / test-remote.mjs / e2e-sync.mjs（本轮新增测试）·
+                           cos-probe.mjs（真机 COS 签名探针，只打印状态码）·
+                           sync-vendor.ps1 · gen-icons.ps1
 .github/workflows/ci.yml   静态门禁（node 20，跑 npm test）
 ```
 
@@ -170,6 +179,9 @@ tools/                     serve.mjs（本地服务）· sync-vendor.ps1 · gen-
 | 编辑器内核 | **Vditor 3.11.x**（`web/vendor/vditor/`） | 唯一成熟的免构建 IR 内核：GFM、表格、KaTeX、Mermaid、代码高亮齐全 |
 | Markdown 解析 | Vditor 内置 Lute | 与编辑器同源，避免双解析器渲染不一致 |
 | 存储 | 壳 `fs.own` / IndexedDB / localStorage 三适配 | 三种形态都能工作；壳里正文就是普通 `.md` 文件 |
+| 同步（可选） | WebDAV / COS + 三方比对（本地指纹 / 上次同步指纹 / 远端） | 不需要服务端与账号；冲突用「保留你的 + 另存冲突副本」，不做 CRDT 那套半成品合并 |
+| 同步加密（可选） | WebCrypto AES-GCM + PBKDF2 | 密钥只在本机；远端只存密文，口令我方不可恢复 |
+| 图片外链（可选） | COS 预签名 PUT（浏览器直接签） | 零后端；默认关闭，不配就退回 base64 内嵌 |
 | 图标 | 一个 SVG 视觉源 + 脚本生成栅格 | 二进制不进手改流程 |
 | 发布 | GitHub push → webhook.xiaozhai.dev → mf01 rsync + nginx | 复用组织既有 CI/CD，不为一个静态站引入新基础设施 |
 
@@ -195,6 +207,8 @@ tools/                     serve.mjs（本地服务）· sync-vendor.ps1 · gen-
   ```
 
 - **可迁移**：导出 `.md`，或整目录复制 `docs/`；损坏时能用 `docs/*.md` 重建索引。
+- **远端是纯可选、默认零外发**：不配置「远端与同步」时，页面不会发出任何跨域请求；配置后也只在「测试连接 / 立即同步 / 开了自动同步且刚保存过」时才联网。远端地址与密钥只存本机（可关闭保存，关掉后仅本次会话内存里有效），**不会进导出文件、索引、日志或错误信息**。
+- **端到端加密可选**：开启后远端只存密文，口令丢了远端内容无法恢复——这句提示在配置页里也有。
 - **写库顺序**：先写正文再写索引——索引坏了可以重建，正文丢了没法重建。
 - **删除是显式的**：删除有 10 秒撤销；XShell 卸载会删私有目录，壳会明确提示。
 
@@ -229,10 +243,13 @@ git push origin main
 - **已上线，也没有 CDN**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希；
   边缘只到香港 nginx（TLS 1.3 + HTTP/2，**没有 HTTP/3**、没有边缘缓存）。协议细节与「为什么先不做 HTTP/3」
   见 [docs/发布与运维.md](docs/发布与运维.md) §11。
-- **无账号/云同步**：v1 不做多设备同步；跨设备靠导出/复制 `docs/`。后续若做，独立项目（WebDAV/对象存储）。
+- **无账号/云同步**：v1 不做账号体系；跨设备靠**可选的远端同步**（WebDAV / COS，自己配自己的桶或服务）。
+  同步语义是「同一篇只保留一个版本」：两端都改同一篇时，你的版本保留，另一版另存成「（冲突 …）」文档——不做逐行合并。
+- **远端需要能跨域**：浏览器里同步/图床是站点直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。壳里 0.3 的 `net.fetch` 可以绕开这条限制，但需要壳升级 + 新增权限声明（本轮未做）。
 - **无协作**：同一浏览器多标签用 `BroadcastChannel` 提示并发，最后写入为准；不做合并。
 - **离线取决于 SW**：壳不落地资源；清掉 WebView2 分区或换设备后需要联网重新预缓存。
 - **大文件**：`fs.read` 上限 32MB，超过走 `fs.readRange` 分段；仍失败会明确提示，而不是截断。
+- **图片**：配了 COS 走外链（单张上限 20MB）；没配则内嵌 base64（单张上限 3MB）。删正文不会删桶里的图，建议给图床前缀配生命周期规则。
 - **PDF**：走系统打印「另存为 PDF」，不引入 PDF 库。
 - **移动端**：只保证窄屏可用（<900px 折叠侧栏），不提供移动端专属布局。
 - **vendor 不参与语法门禁**：`web/vendor/` 是上游原样代码，升级走 `npm run vendor:sync`。

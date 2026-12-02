@@ -44,6 +44,8 @@ const REQUIRED = [
   "web/js/host.js",
   "web/js/shell-mock.js",
   "web/js/store.js",
+  "web/js/remote.js",
+  "web/js/sync.js",
   "web/js/editor.js",
   "web/js/library.js",
   "web/js/app.js",
@@ -94,6 +96,8 @@ const EXPECTED_SCRIPTS = [
   "./js/host.js",
   "./js/shell-mock.js",
   "./js/store.js",
+  "./js/remote.js",
+  "./js/sync.js",
   "./js/editor.js",
   "./js/library.js",
   "./js/app.js",
@@ -451,6 +455,10 @@ const AUTH_ALLOWED = [
   /不建账号/g,
   /账号体系/g,
   /不需要账号/g,
+  // 远端存储的密钥输入框需要 HTML 的掩码类型；只放行「输入框类型」这一种写法：
+  //   type: "password"  /  type="password"  /  type === "password"
+  // 别的语境（例如一个真的登录表单）仍然会被拦：AUTH_PATTERNS 里还有 login / 账号 / 令牌 等词。
+  /type\s*(?::|===|==|=)\s*["']password["']/g,
 ];
 const AUTH_PATTERNS = [
   /登录|登入|账号|帐号|密码|令牌|凭据|鉴权/g,

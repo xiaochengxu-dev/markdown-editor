@@ -88,15 +88,20 @@
     saving: false,
     savePromise: null,
     saveTimer: null,
-    titleTimer: null,
     savedAt: 0,
     settings: null,
     editorMounted: false,
+    /** 文档切换序号：异步加载期间用户又切了别的文档时，旧请求不许覆盖新文档。 */
+    openToken: 0,
     outline: [],
     outlineSpy: null,
     stats: { words: 0, chars: 0, lines: 0 },
     find: { open: false, replace: false, ranges: [], current: -1, query: "" }
   };
+
+  /* 草稿兜底：换版刷新 / 崩溃时，异步落盘可能来不及完成，先同步写一份到 localStorage。
+   * 只在「有未保存内容」时写；保存成功后立即清掉；打开文档时若发现比 meta.updatedAt 新，就恢复。 */
+  var DRAFT_PREFIX = "xnote:draft:";
 
   var library = null;
 
@@ -365,6 +370,8 @@
       typewriter: s.typewriter,
       onInput: onEditorInput,
       onReady: onEditorReady,
+      // 粘贴/拖入的图片：配置了图床就传上去换外链，否则返回 null 走 data URL 内嵌
+      onImage: uploadImageFromEditor,
       onBlur: function () { if (state.dirty) saveNow("失焦"); },
       onTip: function (message) {
         if (global.XUI && global.XUI.ui) global.XUI.ui.toast(message, { type: "warn" });
@@ -373,6 +380,8 @@
   }
 
   function mountEditor() {
+    // 内核没就绪时不要硬挂：editor.js 的 mount 会直接抛错，把整屏变成「启动失败」
+    if (!global.XMarkEditor.isLoaded()) return false;
     var opts = editorOptions();
     if (!state.editorMounted) {
       global.XMarkEditor.mount(opts);
@@ -384,11 +393,21 @@
       global.XMarkEditor.setLineWidth(opts.lineWidth);
     }
     if (state.settings && state.settings.ui.outline) $("outlinePanel").hidden = false;
+    return true;
   }
 
   function onEditorReady() {
     bindOutlineSpy();
     updateStats(state.content);
+    hideEditorSkeleton();
+    // 「外壳可交互」与「编辑器就绪」是两个信号：PWA 等后者才注册 SW，避免抢内核的带宽
+    var app = $("app");
+    if (app && app.getAttribute("data-editor-ready") !== "1") {
+      app.setAttribute("data-editor-ready", "1");
+      try {
+        global.dispatchEvent(new CustomEvent("xnote:editor-ready", { detail: { at: Date.now() } }));
+      } catch (err) { /* 忽略 */ }
+    }
   }
 
   function onEditorInput(value) {
@@ -404,12 +423,58 @@
     }
   }
 
+  /* ---------------- 草稿兜底（同步写，专给「来不及 await」的场景） ---------------- */
+
+  function draftKey(id) {
+    return DRAFT_PREFIX + id;
+  }
+
+  function writeDraftSync() {
+    if (!state.doc) return false;
+    var titleEl = $("docTitle");
+    try {
+      global.localStorage.setItem(draftKey(state.doc.id), JSON.stringify({
+        content: state.content,
+        title: titleEl ? titleEl.value : state.doc.title,
+        at: Date.now()
+      }));
+      return true;
+    } catch (err) {
+      // 隐私模式 / 配额满：没有草稿兜底也不影响主流程，但别让异常冒出去
+      return false;
+    }
+  }
+
+  function clearDraft(id) {
+    try { global.localStorage.removeItem(draftKey(id)); } catch (err) { /* 忽略 */ }
+  }
+
+  function readDraft(id) {
+    try {
+      var raw = global.localStorage.getItem(draftKey(id));
+      return raw ? JSON.parse(raw) : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /**
+   * 自动保存节奏：**尾部防抖 + 最大等待**。
+   *
+   * 纯尾部防抖在连续输入时永远不会触发（每次输入都重置定时器），
+   * 于是「自上次保存以来的全部输入」一直悬在内存里——换版自动刷新、崩溃、断电都会整段丢。
+   * 这里加一条上限：距上次成功保存超过 MAX_UNSAVED_MS 就立刻存一次。
+   */
+  var MAX_UNSAVED_MS = 5000;
+
   function scheduleSave() {
     clearTimeout(state.saveTimer);
     var delay = (state.settings && state.settings.editor.autosaveMs) || 800;
+    var waited = state.savedAt ? Date.now() - state.savedAt : 0;
+    var wait = waited >= MAX_UNSAVED_MS ? 0 : delay;
     state.saveTimer = setTimeout(function () {
       saveNow("自动保存");
-    }, delay);
+    }, wait);
   }
 
   function saveNow(reason) {
@@ -430,6 +495,7 @@
         state.doc = meta;
         state.dirty = false;
         state.savedAt = Date.now();
+        clearDraft(id);
         syncDocumentTitle(meta.title);
         setSaveState("saved", "已保存 · " + formatClock(state.savedAt));
         if (meta.title && $("docTitle") && document.activeElement !== $("docTitle")) {
@@ -437,6 +503,7 @@
         }
         paintStorage();
         if (library) library.render(global.XMarkStore.listDocs(), id);
+        notifySaved(meta);
         return meta;
       })
       .catch(function (err) {
@@ -460,6 +527,69 @@
     return state.savePromise;
   }
 
+  /** 落盘成功的广播：PWA 的换版倒计时与云同步都靠它拿到「现在可以安全刷新」的信号。 */
+  function notifySaved(meta) {
+    try {
+      global.dispatchEvent(new CustomEvent("xnote:saved", { detail: { id: meta && meta.id, at: Date.now() } }));
+    } catch (err) { /* 老浏览器没有 CustomEvent 构造器，忽略 */ }
+    scheduleAutoSync();
+  }
+
+  /**
+   * 把「还没落盘的东西」全部落盘，返回 Promise。
+   *
+   * 为什么必须单独有它：`location.reload()`（换版）不会等异步写盘，
+   * 而 IndexedDB 事务与壳的 `fs.write` 都是异步的；`beforeunload` 里发起保存也不会被等待。
+   */
+  function flushPendingSave(reason) {
+    clearTimeout(state.saveTimer);
+    if (!state.doc) return Promise.resolve(null);
+    if (state.savePromise) {
+      return state.savePromise.then(function () { return flushPendingSave(reason); });
+    }
+    if (!state.dirty) return Promise.resolve(null);
+    return saveNow(reason || "自动换版");
+  }
+
+  /* ---------------- 编辑区骨架 / 内核错误态 ---------------- */
+
+  /** 文档已打开、但 Vditor 内核（lute 约 592KB gz）还在路上时，先给编辑区一个占位。 */
+  function showEditorSkeleton(text) {
+    var sk = $("editorSkeleton");
+    if (!sk) return;
+    var msg = sk.querySelector("[data-skeleton-msg]");
+    if (msg) msg.textContent = text || "正在载入编辑器内核…";
+    sk.hidden = false;
+  }
+
+  function hideEditorSkeleton() {
+    var sk = $("editorSkeleton");
+    if (sk) sk.hidden = true;
+  }
+
+  function showEditorError(message) {
+    var sk = $("editorSkeleton");
+    if (!sk) {
+      if (global.XUI && global.XUI.ui) global.XUI.ui.toast(message, { type: "error" });
+      return;
+    }
+    sk.hidden = false;
+    sk.textContent = "";
+    var p = document.createElement("p");
+    p.className = "app-editor-skeleton-msg";
+    p.textContent = message;
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "xui-btn is-sm";
+    btn.textContent = "重试";
+    btn.addEventListener("click", function () {
+      var id = state.doc && state.doc.id;
+      if (id) openDoc(id, { force: true });
+    });
+    sk.appendChild(p);
+    sk.appendChild(btn);
+  }
+
   async function openDoc(id, options) {
     options = options || {};
     if (!id) return;
@@ -479,32 +609,57 @@
       global.XUI.ui.toast("读取文档失败：" + (err.message || err), { type: "error" });
       return;
     }
-    try {
-      await global.XMarkEditor.ensureCritical(content);
-    } catch (err) {
-      global.XUI.ui.toast("编辑器资源加载失败：" + (err.message || err) + "（离线首次打开需要先联网加载一次）", {
-        type: "error",
-        duration: 9000
-      });
+
+    // 草稿兜底：上次「换版刷新 / 崩溃」时异步落盘没写完，这里捡回来
+    var draft = readDraft(id);
+    var draftTitle = meta.title;
+    if (draft && typeof draft.content === "string" && Number(draft.at || 0) > Number(meta.updatedAt || 0) && draft.content !== content) {
+      content = draft.content;
+      if (draft.title && draft.title.trim()) draftTitle = draft.title;
     }
+
+    // 切换序号：读文档 / 等内核期间用户又切了别的文档，旧请求不许把新文档覆盖回去
+    var token = (state.openToken += 1);
+
     state.doc = meta;
     state.content = content;
     state.dirty = false;
     state.savedAt = meta.updatedAt;
+    if (draft && content === draft.content && draft.at) state.dirty = true;
 
+    // 先把「壳」更新完：标题、统计、大纲、侧栏、存储提示立即正确
     $("emptyState").hidden = true;
-    $("docTitle").value = meta.title;
-    syncDocumentTitle(meta.title);
-    setSaveState("saved", meta.updatedAt ? "已保存 · " + formatClock(meta.updatedAt) : "已保存");
+    $("docTitle").value = draftTitle;
+    syncDocumentTitle(draftTitle);
+    setSaveState(state.dirty ? "dirty" : "saved", state.dirty ? "已恢复未保存的草稿" : (meta.updatedAt ? "已保存 · " + formatClock(meta.updatedAt) : "已保存"));
     updateStats(content);
     renderOutline(content);
-    mountEditor();
     if (library) {
       library.setActive(id);
       library.render(global.XMarkStore.listDocs(), id);
     }
     paintStorage();
     global.XMarkStore.setLastOpen(id).catch(function () { /* 忽略 */ });
+    closeFind(true);
+
+    // 内核就绪与 UI 就绪解耦：先让用户看到内容结构，再等 592KB 的 lute
+    if (global.XMarkEditor.isLoaded()) {
+      hideEditorSkeleton();
+      mountEditor();
+    } else {
+      showEditorSkeleton("正在载入编辑器内核（首次约 600KB，之后走本地缓存）…");
+    }
+    try {
+      await global.XMarkEditor.ensureCritical(content);
+    } catch (err) {
+      if (token !== state.openToken) return;
+      showEditorError("编辑器内核加载失败：" + (err.message || err) + "（断网时首次打开需要先联网一次）");
+      return;
+    }
+    if (token !== state.openToken) return;
+    hideEditorSkeleton();
+    mountEditor();
+
     // Mermaid 3.4MB：先让编辑器可用，再在后台补图；只有用户还没动过正文时才重渲染
     if (global.XMarkEditor.needsMermaid && global.XMarkEditor.needsMermaid(content)) {
       global.XMarkEditor.ensureAssets(content).then(function () {
@@ -513,7 +668,6 @@
         }
       }).catch(function () { /* 没加载成功就保留代码块，下次编辑会再试 */ });
     }
-    closeFind(true);
     if (!options.silent) {
       setTimeout(function () { global.XMarkEditor.focus(); }, 30);
     }
@@ -521,6 +675,7 @@
 
   function showEmpty() {
     $("emptyState").hidden = false;
+    hideEditorSkeleton();
     $("docTitle").value = "";
     state.doc = null;
     state.content = "";
@@ -582,6 +737,8 @@
     var content = "";
     try { content = await global.XMarkStore.readDoc(id); } catch (e) { content = ""; }
     await global.XMarkStore.deleteDoc(id);
+    // 删除要能被另一台设备理解成「删除」，而不是「从没同步过」→ 先记墓碑（带被删时的指纹）
+    await recordTombstone(id, content);
     var docs = global.XMarkStore.listDocs();
     if (state.doc && state.doc.id === id) {
       state.doc = null;
@@ -597,6 +754,7 @@
       onAction: async function () {
         try {
           await global.XMarkStore.restoreDoc(meta, content);
+          await dropTombstone(id);
           if (library) library.render(global.XMarkStore.listDocs(), state.doc && state.doc.id);
           paintStorage();
           global.XUI.ui.toast("已恢复「" + meta.title + "」", { type: "success" });
@@ -1287,6 +1445,515 @@
     global.XUI.ui.toast("已替换 " + count + " 处", { type: "success" });
   }
 
+  /* ---------------- 远端存储：云同步 + 图床 ---------------- */
+
+  var SYNC_IDLE_MS = 2500;
+  var syncTimer = null;
+  var syncRunning = null;
+  var HTTP_SCHEME = "http";
+  /** 「不保存到本机」时，密钥只活在这个对象里：调用方通过 remoteCfg() 与磁盘上的设置合并使用。 */
+  var volatileRemote = { davPass: "", cosId: "", cosKey: "", encPass: "" };
+  var SECRET_FIELDS = { setDavPass: "davPass", setCosId: "cosId", setCosKey: "cosKey", setEncPass: "encPass" };
+
+  /** 把设置里的 remote 收敛成 XMarkRemote 认识的配置；缺关键字段就返回 null（= 不配置、不发请求）。 */
+  function remoteCfg() {
+    var r = (state.settings && state.settings.remote) || {};
+    if (r.kind === "webdav") {
+      if (!r.webdav || !r.webdav.baseUrl) return null;
+      return {
+        kind: "webdav",
+        scheme: r.webdav.scheme === HTTP_SCHEME ? HTTP_SCHEME : "https",
+        baseUrl: r.webdav.baseUrl,
+        user: r.webdav.user,
+        pass: r.webdav.pass || volatileRemote.davPass,
+        root: r.webdav.root || "xnote"
+      };
+    }
+    if (r.kind === "cos") {
+      var c = r.cos || {};
+      var cosId = c.secretId || volatileRemote.cosId;
+      var cosKey = c.secretKey || volatileRemote.cosKey;
+      if (!c.bucket || !c.region || !cosId || !cosKey) return null;
+      return {
+        kind: "cos",
+        scheme: "https",
+        bucket: c.bucket,
+        region: c.region,
+        prefix: c.prefix || "xnote",
+        secretId: cosId,
+        secretKey: cosKey,
+        domain: c.domain || ""
+      };
+    }
+    return null;
+  }
+
+  /** 图床只支持「能给出公开 URL」的后端：目前就是 COS（WebDAV 取决于服务端是否公开读）。 */
+  function imageCfg() {
+    var cfg = remoteCfg();
+    if (!cfg || cfg.kind !== "cos") return null;
+    return Object.assign({}, cfg, {
+      prefix: (state.settings.remote.cos.imagePrefix || "md-img"),
+      domain: state.settings.remote.cos.domain || ""
+    });
+  }
+
+  function hasRemote() { return !!remoteCfg(); }
+
+  function remoteLabel() {
+    var r = (state.settings && state.settings.remote) || {};
+    if (r.kind === "webdav") return "WebDAV · " + (r.webdav.baseUrl || "未填写");
+    if (r.kind === "cos") return "COS · " + (r.cos.bucket || "未填写");
+    return "未配置";
+  }
+
+  function two(n) { return (n < 10 ? "0" : "") + n; }
+
+  /** 图片 key：日期分层 + 随机串，天然避开同名覆盖，也让「按天清理」成为可能。 */
+  function imageKey(name) {
+    var d = new Date();
+    var ext = (/\.([a-z0-9]{2,5})$/i.exec(String(name || "")) || [])[1] || "png";
+    var safe = String(name || "image").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-40).replace(/^-+/, "") || "image";
+    return d.getFullYear() + "/" + two(d.getMonth() + 1) + "/" + two(d.getDate()) + "/" +
+      Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + "." + ext.toLowerCase();
+  }
+
+  /**
+   * 粘贴/拖入的图片：配置了 COS 就传上去换外链，否则返回 null 让 editor.js 走原来的 data URL 内嵌。
+   * 这条路径让 .md 不再被 base64 撑大（3MB 图会变成 4MB 文本，每次自动保存都要整篇重写）。
+   */
+  function uploadImageFromEditor(file) {
+    var cfg = imageCfg();
+    if (!cfg || !global.XMarkRemote) return Promise.resolve(null);
+    var key = imageKey(file && file.name);
+    return global.XMarkRemote.put(cfg, key, file, (file && file.type) || "image/png").then(function (res) {
+      if (!res.ok) {
+        var err = new Error(res.message || "图片上传失败");
+        err.code = res.code;
+        throw err;
+      }
+      return global.XMarkRemote.url(cfg, key);
+    });
+  }
+
+  /* ------- 同步执行 ------- */
+
+  function syncDocsAdapter() {
+    return {
+      list: function () { return global.XMarkStore.listDocs(); },
+      read: function (id) { return global.XMarkStore.readDoc(id); },
+      apply: async function (meta, content) {
+        var next = Object.assign({}, meta, {
+          excerpt: global.XMarkStore.deriveExcerpt(content),
+          words: global.XMarkStore.stats(content).words,
+          updatedAt: meta.updatedAt || Date.now(),
+          createdAt: meta.createdAt || Date.now()
+        });
+        await global.XMarkStore.restoreDoc(next, content);
+      },
+      remove: function (id) { return global.XMarkStore.deleteDoc(id); },
+      copy: function (title, content) { return global.XMarkStore.createDoc(title, content); }
+    };
+  }
+
+  /**
+   * 删除墓碑：远端不知道「这篇是被删了还是从没同步过」，所以删之前先把指纹记下来。
+   * 没有墓碑时另一台设备会把删除当成「初次同步」，把文档又拉回来。
+   */
+  async function recordTombstone(id, content) {
+    if (!global.XMarkSync) return;
+    try {
+      var st = await global.XMarkStore.loadSyncState();
+      var hash = "";
+      try { hash = await global.XMarkSync.contentHash(content == null ? "" : content); } catch (err) { hash = ""; }
+      var cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+      st.tombstones = (st.tombstones || []).filter(function (t) { return t.id !== id && t.deletedAt >= cutoff; });
+      st.tombstones.push({ id: id, deletedAt: Date.now(), hash: hash });
+      delete st.docs[id];
+      await global.XMarkStore.saveSyncState(st);
+    } catch (err) {
+      global.console.warn("[app] 记录删除墓碑失败：", err);
+    }
+  }
+
+  async function dropTombstone(id) {
+    if (!global.XMarkSync) return;
+    try {
+      var st = await global.XMarkStore.loadSyncState();
+      var before = (st.tombstones || []).length;
+      st.tombstones = (st.tombstones || []).filter(function (t) { return t.id !== id; });
+      if (st.tombstones.length !== before) await global.XMarkStore.saveSyncState(st);
+    } catch (err) { /* 忽略 */ }
+  }
+
+  function paintSyncState(kind, text) {
+    var el = $("statSync");
+    if (!el) return;
+    var fallback = kind === "off" ? "未配置同步" : kind === "syncing" ? "同步中…" : kind === "ok" ? "已同步" : kind === "error" ? "同步失败" : "同步";
+    el.textContent = text || fallback;
+    el.title = (text || fallback) + "（点一下立即同步 · 设置里可改远端）";
+    el.className = "xui-status-item app-status-btn app-status-sync" +
+      (kind === "error" ? " is-error" : kind === "ok" ? " is-ok" : "");
+    el.disabled = kind === "syncing";
+  }
+
+  function syncPhaseText(phase) {
+    if (phase === "pull-index") return "读取远端索引…";
+    if (phase === "push-index") return "写回远端索引…";
+    return "同步中…";
+  }
+
+  /**
+   * 单次同步（前台命令面板 / 状态栏 / 自动同步共用）。
+   * silent=true 时不弹「已是最新」这类打扰提示，只在失败与冲突时说话。
+   */
+  function runSync(options) {
+    options = options || {};
+    var ui = global.XUI && global.XUI.ui;
+    var cfg = remoteCfg();
+    if (!cfg) {
+      paintSyncState("off", "未配置同步");
+      if (!options.silent && ui) ui.toast("还没配置远端存储：设置 → 远端与同步", { type: "info" });
+      return Promise.resolve(null);
+    }
+    if (!global.XMarkSync || !global.XMarkRemote) {
+      if (ui) ui.toast("同步模块未加载（缺少 js/remote.js 或 js/sync.js）", { type: "error" });
+      return Promise.resolve(null);
+    }
+    if (syncRunning) return syncRunning;
+
+    paintSyncState("syncing", "同步中…");
+    var encCfg = Object.assign({ enabled: false, passphrase: "" }, state.settings.remote.enc);
+    syncRunning = (async function () {
+      var syncState = await global.XMarkStore.loadSyncState();
+      var engine = global.XMarkSync.create({
+        remote: global.XMarkRemote,
+        cfg: { kind: cfg.kind, webdav: cfg, cos: cfg, enc: encCfg },
+        docs: syncDocsAdapter(),
+        getState: function () { return syncState; },
+        saveState: function (next) {
+          syncState = next;
+          return global.XMarkStore.saveSyncState(next);
+        },
+        onProgress: function (phase) { paintSyncState("syncing", syncPhaseText(phase)); }
+      });
+      var result = await engine.run();
+      if (!result) return null;
+      if (!result.ok) {
+        paintSyncState("error", "同步失败");
+        if (ui) ui.toast("同步失败：" + (result.message || result.code || "未知错误"), { type: "error", duration: 9000 });
+        return result;
+      }
+      var parts = [];
+      if (result.pushed) parts.push("上传 " + result.pushed);
+      if (result.pulled) parts.push("下载 " + result.pulled);
+      if (result.deleted) parts.push("删除 " + result.deleted);
+      if (result.conflicts) parts.push("冲突 " + result.conflicts);
+      var summary = parts.length ? parts.join(" · ") : "已是最新";
+      paintSyncState("ok", "同步：" + summary);
+      if (library) library.render(global.XMarkStore.listDocs(), state.doc && state.doc.id);
+      paintStorage();
+      if (result.conflicts && ui) {
+        ui.toast("发现 " + result.conflicts + " 处冲突：你的版本保留，另一版存成了「冲突副本」文档", {
+          type: "warn",
+          duration: 12000
+        });
+      } else if (!options.silent && ui) {
+        ui.toast("同步完成：" + summary, { type: "success" });
+      }
+      // 打开着的这篇被远端更新过：用户没在输入就换上新内容，否则只提示
+      if (state.doc && result.pulledIds.indexOf(state.doc.id) >= 0) {
+        if (state.dirty) {
+          if (ui) ui.toast("当前文档在远端有新版本，保存后重新打开即可看到", { type: "info", duration: 9000 });
+        } else {
+          await openDoc(state.doc.id, { force: true });
+        }
+      }
+      return result;
+    })().catch(function (err) {
+      paintSyncState("error", "同步失败");
+      if (ui) ui.toast("同步失败：" + (err.message || err), { type: "error", duration: 9000 });
+      return null;
+    }).then(function (result) {
+      syncRunning = null;
+      return result;
+    });
+    return syncRunning;
+  }
+
+  /** 自动同步：保存后等一下再跑，避免每次按键都触发一轮网络往返。 */
+  function scheduleAutoSync() {
+    if (!state.settings || !state.settings.remote.autoSync) return;
+    if (!remoteCfg()) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () { runSync({ silent: true }); }, SYNC_IDLE_MS);
+  }
+
+  /* ------- 设置面板：远端与同步 ------- */
+
+  var EMPTY_REMOTE = {
+    kind: "none",
+    webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
+    cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
+    enc: { enabled: false, passphrase: "" },
+    remember: true,
+    autoSync: false
+  };
+
+  function remoteField(id, label, value, opts) {
+    opts = opts || {};
+    var type = opts.type || "text";
+    return '<div class="xui-field"><label class="xui-field-label" for="' + id + '">' + escapeHtml(label) + "</label>" +
+      '<input class="xui-input" id="' + id + '" type="' + type + '" value="' + escapeHtml(value == null ? "" : value) +
+      '" placeholder="' + escapeHtml(opts.placeholder || "") + '" autocomplete="off" spellcheck="false"' +
+      (type === "password" ? ' data-secret="1"' : "") + " />" +
+      (opts.hint ? '<span class="xui-field-hint">' + escapeHtml(opts.hint) + "</span>" : "") +
+      "</div>";
+  }
+
+  function remoteSettingsHtml() {
+    var r = (state.settings && state.settings.remote) || EMPTY_REMOTE;
+    var w = r.webdav || EMPTY_REMOTE.webdav;
+    var c = r.cos || EMPTY_REMOTE.cos;
+    var enc = r.enc || EMPTY_REMOTE.enc;
+    var kind = r.kind || "none";
+    var volatileHint = r.remember === false ? "（密钥未保存到本机，重启后需重新填写）" : "";
+    return [
+      '<section class="app-settings-section">',
+        '<h4 class="app-settings-title">远端与同步</h4>',
+        '<div class="app-settings-grid">',
+          '<div class="xui-field"><label class="xui-field-label" for="setRemoteKind">类型</label>',
+            '<select class="xui-select" id="setRemoteKind">',
+              '<option value="none"' + (kind === "none" ? " selected" : "") + ">不使用（纯本机）</option>",
+              '<option value="webdav"' + (kind === "webdav" ? " selected" : "") + ">WebDAV</option>",
+              '<option value="cos"' + (kind === "cos" ? " selected" : "") + ">腾讯云 COS</option>",
+            "</select>",
+            '<span class="xui-field-hint">默认「不使用」：不配置就完全不会发出网络请求。图片外链只有 COS 支持。</span>',
+          "</div>",
+          '<div class="xui-field"><span class="xui-field-label">状态</span>',
+            '<b id="syncStateText">' + escapeHtml(remoteLabel()) + "</b>",
+            '<span class="xui-field-hint" id="syncEncHint">' + (enc.enabled ? "端到端加密：已开启（远端只存密文）" : "端到端加密：未开启") + escapeHtml(volatileHint) + "</span>",
+          "</div>",
+        "</div>",
+        '<div class="app-remote-panel" data-remote-panel="webdav"' + (kind === "webdav" ? "" : " hidden") + ">",
+          '<div class="app-settings-grid">',
+            '<div class="xui-field"><label class="xui-field-label" for="setDavBase">服务地址</label>',
+              '<input class="xui-input" id="setDavBase" type="text" value="' + escapeHtml(w.baseUrl) + '" placeholder="主机/路径（不带协议）" autocomplete="off" spellcheck="false" />',
+              '<span class="xui-field-hint">例如自建 Nextcloud 的 WebDAV 根路径；协议用下面这一栏选。</span>',
+            "</div>",
+            '<div class="xui-field"><label class="xui-field-label" for="setDavScheme">协议</label>',
+              '<select class="xui-select" id="setDavScheme">',
+                '<option value="https"' + (w.scheme !== HTTP_SCHEME ? " selected" : "") + ">https</option>",
+                '<option value="http"' + (w.scheme === HTTP_SCHEME ? " selected" : "") + ">http</option>",
+              "</select>",
+            "</div>",
+            remoteField("setDavUser", "用户名", w.user),
+            remoteField("setDavPass", "密钥", w.pass, { type: "password", hint: "只存在本机；不会写进导出文件与日志。" }),
+          "</div>",
+        "</div>",
+        '<div class="app-remote-panel" data-remote-panel="cos"' + (kind === "cos" ? "" : " hidden") + ">",
+          '<div class="app-settings-grid">',
+            remoteField("setCosBucket", "存储桶", c.bucket, { placeholder: "桶名-APPID", hint: "必须带 -APPID 后缀，与控制台桶列表一致。" }),
+            remoteField("setCosRegion", "地域", c.region, { placeholder: "ap-guangzhou", hint: "全小写，不要带 cos. 前缀。" }),
+            remoteField("setCosPrefix", "同步目录", c.prefix, { hint: "同步的 index.json 与 docs/ 放在这个前缀下。" }),
+            remoteField("setCosImagePrefix", "图床目录", c.imagePrefix, { hint: "粘贴的图片会传到这里，正文写外链。" }),
+            remoteField("setCosDomain", "访问域名", c.domain, { hint: "可选：已备案并绑定到桶的自定义域名；留空用默认域名。" }),
+            remoteField("setCosId", "SecretId", c.secretId, { hint: "建议单独建一个 CAM 子用户，只给目标前缀的上传权限。" }),
+            remoteField("setCosKey", "SecretKey", c.secretKey, { type: "password", hint: "只存在本机；不会写进导出文件与日志。" }),
+          "</div>",
+        "</div>",
+        '<div class="app-settings-grid">',
+          '<div class="xui-field"><span class="xui-field-label">行为</span>',
+            '<label class="xui-toggle"><input type="checkbox" id="setAutoSync"' + (r.autoSync ? " checked" : "") + '><span class="xui-toggle-track"><span class="xui-toggle-knob"></span></span><span>保存后自动同步</span></label>',
+            '<label class="xui-toggle"><input type="checkbox" id="setEnc"' + (enc.enabled ? " checked" : "") + '><span class="xui-toggle-track"><span class="xui-toggle-knob"></span></span><span>端到端加密（远端只存密文）</span></label>',
+            '<label class="xui-toggle"><input type="checkbox" id="setRemember"' + (r.remember !== false ? " checked" : "") + '><span class="xui-toggle-track"><span class="xui-toggle-knob"></span></span><span>把密钥保存在本机（关掉则仅本次会话）</span></label>',
+          "</div>",
+          remoteField("setEncPass", "加密口令", enc.passphrase, { type: "password", hint: "两端要一致；丢了口令远端密文无法恢复。" }),
+        "</div>",
+        '<div class="app-remote-actions">',
+          '<button class="xui-btn is-sm" id="btnRemoteTest" type="button">测试连接</button>',
+          '<button class="xui-btn is-sm is-primary" id="btnSyncNow" type="button">立即同步</button>',
+          '<button class="xui-btn is-sm is-ghost" id="btnRemoteClear" type="button">清空远端配置</button>',
+        "</div>",
+        '<p class="xui-field-hint">同步语义：每篇文档同一时间只保留一个版本；两端都改同一篇时，你的版本保留，另一版自动变成一篇「冲突副本」。删除会以墓碑传播，不会被另一台设备「复活」。</p>',
+      "</section>"
+    ].join("");
+  }
+
+  function bindRemoteSettings(body) {
+    var kindEl = body.querySelector("#setRemoteKind");
+    var panels = body.querySelectorAll("[data-remote-panel]");
+    var stateEl = body.querySelector("#syncStateText");
+
+    /** 关闭「保存到本机」时，密钥不能落盘：只在 patch 里剔掉这些字段（内存里由 volatileRemote 兜着）。 */
+    function stripSecrets(patch) {
+      var copy = JSON.parse(JSON.stringify(patch || {}));
+      if (copy.webdav) delete copy.webdav.pass;
+      if (copy.cos) { delete copy.cos.secretId; delete copy.cos.secretKey; }
+      if (copy.enc) delete copy.enc.passphrase;
+      return copy;
+    }
+
+    function saveRemote(patch) {
+      var next = patch;
+      if (state.settings && state.settings.remote && state.settings.remote.remember === false) {
+        next = stripSecrets(patch);
+      }
+      global.XMarkStore.saveSettings({ remote: next }).then(function (nextSettings) {
+        state.settings = nextSettings;
+        paintSyncState(remoteCfg() ? "idle" : "off", remoteCfg() ? "同步" : "未配置同步");
+      }).catch(function (err) {
+        global.XUI.ui.toast("保存远端配置失败：" + (err.message || err), { type: "error" });
+      });
+    }
+
+    function togglePanels(kind) {
+      Array.prototype.forEach.call(panels, function (p) {
+        p.hidden = p.getAttribute("data-remote-panel") !== kind;
+      });
+    }
+
+    if (stateEl) {
+      global.XMarkStore.loadSyncState().then(function (st) {
+        if (!st || !st.lastSyncAt) return;
+        stateEl.textContent = remoteLabel() + " · 上次同步 " + formatClock(st.lastSyncAt);
+      }).catch(function () { /* 读不到就保持默认文案 */ });
+    }
+
+    if (kindEl) {
+      kindEl.addEventListener("change", function () {
+        togglePanels(kindEl.value);
+        saveRemote({ kind: kindEl.value });
+        if (stateEl) stateEl.textContent = kindEl.value === "none" ? "不使用远端" : "已选择 " + kindEl.value + "，填完点「测试连接」";
+      });
+    }
+
+    var map = [
+      ["setDavBase", "webdav", "baseUrl"],
+      ["setDavScheme", "webdav", "scheme"],
+      ["setDavUser", "webdav", "user"],
+      ["setDavPass", "webdav", "pass"],
+      ["setCosBucket", "cos", "bucket"],
+      ["setCosRegion", "cos", "region"],
+      ["setCosPrefix", "cos", "prefix"],
+      ["setCosImagePrefix", "cos", "imagePrefix"],
+      ["setCosDomain", "cos", "domain"],
+      ["setCosId", "cos", "secretId"],
+      ["setCosKey", "cos", "secretKey"],
+      ["setEncPass", "enc", "passphrase"]
+    ];
+    map.forEach(function (item) {
+      var el = body.querySelector("#" + item[0]);
+      if (!el) return;
+      el.addEventListener("change", function () {
+        if (SECRET_FIELDS[item[0]]) volatileRemote[SECRET_FIELDS[item[0]]] = el.value;
+        var patch = {};
+        patch[item[1]] = {};
+        patch[item[1]][item[2]] = el.value;
+        saveRemote(patch);
+      });
+    });
+
+    var autoEl = body.querySelector("#setAutoSync");
+    if (autoEl) {
+      autoEl.addEventListener("change", function () {
+        saveRemote({ autoSync: autoEl.checked });
+        global.XUI.ui.toast(autoEl.checked ? "已开启保存后自动同步" : "已关闭自动同步", { type: "info" });
+      });
+    }
+    var encEl = body.querySelector("#setEnc");
+    if (encEl) {
+      encEl.addEventListener("change", function () {
+        saveRemote({ enc: { enabled: encEl.checked } });
+        var hint = body.querySelector("#syncEncHint");
+        if (hint) hint.textContent = encEl.checked ? "端到端加密：已开启（远端只存密文）" : "端到端加密：未开启";
+      });
+    }
+    var rememberEl = body.querySelector("#setRemember");
+    if (rememberEl) {
+      rememberEl.addEventListener("change", function () {
+        if (rememberEl.checked) {
+          saveRemote({ remember: true });
+          global.XUI.ui.toast("已开启保存：密钥会存在本机", { type: "info" });
+          return;
+        }
+        // 关闭保存：把已经落盘的密钥清掉，只在本次会话内存里留一份
+        volatileRemote.davPass = state.settings.remote.webdav.pass || volatileRemote.davPass;
+        volatileRemote.cosId = state.settings.remote.cos.secretId || volatileRemote.cosId;
+        volatileRemote.cosKey = state.settings.remote.cos.secretKey || volatileRemote.cosKey;
+        volatileRemote.encPass = state.settings.remote.enc.passphrase || volatileRemote.encPass;
+        global.XMarkStore.saveSettings({
+          remote: {
+            remember: false,
+            webdav: { pass: "" },
+            cos: { secretId: "", secretKey: "" },
+            enc: { passphrase: "" }
+          }
+        }).then(function (next) {
+          state.settings = next;
+          global.XUI.ui.toast("已关闭保存：密钥只在本次会话内存里，重启后需重新填写", { type: "info", duration: 9000 });
+        });
+      });
+    }
+
+    var testBtn = body.querySelector("#btnRemoteTest");
+    if (testBtn) {
+      testBtn.addEventListener("click", function () {
+        var cfg = remoteCfg();
+        if (!cfg) {
+          global.XUI.ui.toast("先把必填项填完（COS 需要桶/地域/SecretId/SecretKey）", { type: "warn" });
+          return;
+        }
+        testBtn.disabled = true;
+        testBtn.textContent = "测试中…";
+        global.XMarkRemote.test(cfg).then(function (res) {
+          if (res.ok) {
+            global.XUI.ui.toast("连接正常：" + (res.message || res.detail || "读写成功"), { type: "success", duration: 8000 });
+          } else {
+            global.XUI.ui.toast("连接失败：" + (res.message || res.code || "未知错误"), { type: "error", duration: 12000 });
+          }
+        }).catch(function (err) {
+          global.XUI.ui.toast("连接测试出错：" + (err.message || err), { type: "error" });
+        }).then(function () {
+          testBtn.disabled = false;
+          testBtn.textContent = "测试连接";
+        });
+      });
+    }
+
+    var syncBtn = body.querySelector("#btnSyncNow");
+    if (syncBtn) {
+      syncBtn.addEventListener("click", function () {
+        syncBtn.disabled = true;
+        runSync({ silent: false }).then(function () {
+          syncBtn.disabled = false;
+          if (stateEl) stateEl.textContent = remoteLabel() + " · 刚刚同步过";
+        });
+      });
+    }
+
+    var clearBtn = body.querySelector("#btnRemoteClear");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        global.XUI.ui.confirm({
+          title: "清空远端配置",
+          message: "本机保存的远端地址与密钥会被清掉（远端数据不动）。",
+          confirmLabel: "清空"
+        }).then(function (ok) {
+          if (!ok) return;
+          var empty = JSON.parse(JSON.stringify(EMPTY_REMOTE));
+          global.XMarkStore.saveSettings({ remote: empty }).then(function (next) {
+            state.settings = next;
+            if (kindEl) kindEl.value = "none";
+            togglePanels("none");
+            paintSyncState("off", "未配置同步");
+            global.XUI.ui.toast("已清空远端配置", { type: "success" });
+          });
+        });
+      });
+    }
+  }
+
   /* ---------------- 设置 / 关于 / 存储 ---------------- */
 
   function applyEditorSettings() {
@@ -1386,7 +2053,8 @@
           "<span>文档数</span><b>" + global.XMarkStore.listDocs().length + "</b>",
         "</div>",
         '<p class="xui-field-hint">' + escapeHtml(global.XMarkStore.detail || "") + "。所有正文都是纯 Markdown 文本，导出即备份。</p>",
-      "</section>"
+      "</section>",
+      remoteSettingsHtml()
     ].join("");
 
     global.XUI.ui.dialog({
@@ -1395,6 +2063,8 @@
       size: "lg",
       actions: [{ label: "完成", variant: "primary", onClick: function () { return true; } }]
     });
+
+    bindRemoteSettings(body);
 
     var seg = body.querySelector('[data-seg="theme"]');
     if (seg) {
@@ -1532,6 +2202,37 @@
 
   /* ---------------- 命令面板 ---------------- */
 
+  /**
+   * 手动检查更新：直接问 /build.json 与页面 meta 的差异，不必等 60s 轮询。
+   * 有新版本时交给 pwa.js 的倒计时逻辑（它在用户输入期间会自动暂停）。
+   */
+  function checkUpdate() {
+    var pwa = global.XMarkPWA;
+    var ui = global.XUI && global.XUI.ui;
+    var localBuild = BUILD_ID && BUILD_ID.indexOf("__") !== 0 ? BUILD_ID : "本地开发版";
+    if (!pwa || typeof pwa.checkBuild !== "function") {
+      if (ui) ui.toast("更新检查不可用：Service Worker 未就绪（file:// 或非 https）", { type: "warn" });
+      return Promise.resolve(null);
+    }
+    return pwa.checkBuild({ manual: true }).then(function (result) {
+      if (!ui) return result;
+      if (!result || !result.current) {
+        ui.toast("当前页面没有 build-id（本地开发版），无法比对版本", { type: "info" });
+        return result;
+      }
+      if (result.error) {
+        ui.toast("检查更新失败：离线，或 build.json 不可达", { type: "warn" });
+        return result;
+      }
+      if (result.same) ui.toast("已是最新版本 · " + localBuild, { type: "success" });
+      else ui.toast("发现新版本 " + result.next + "，准备刷新…", { type: "info" });
+      return result;
+    }).catch(function (err) {
+      if (ui) ui.toast("检查更新失败：" + (err.message || err), { type: "error" });
+      return null;
+    });
+  }
+
   function openPalette() {
     global.XUI.ui.commandPalette({
       placeholder: "输入命令：新建、导出、切换主题、设置…",
@@ -1553,6 +2254,8 @@
         { label: "切换明暗主题", shortcut: "Ctrl Shift L", group: "外观", action: toggleTheme },
         { label: "切换皮肤", group: "外观", action: function () { global.XUI.theme.cycleSkin(); syncThemeToEditor(); } },
         { label: "设置", group: "应用", action: openSettings },
+        { label: "检查更新", group: "应用", action: checkUpdate },
+        { label: "立即同步", group: "应用", action: function () { if (hasRemote()) runSync({ silent: false }); else openSettings(); } },
         { label: "存储详情", group: "应用", action: openStorageInfo },
         { label: "能力自检", group: "应用", action: function () { global.open("./host-check.html", "_blank"); } },
         { label: "关于", group: "应用", action: openAbout }
@@ -1700,6 +2403,12 @@
     });
     $("navCheck").addEventListener("click", function () { global.open("./host-check.html", "_blank"); });
     $("navSettings").addEventListener("click", openSettings);
+    if ($("statSync")) {
+      $("statSync").addEventListener("click", function () {
+        if (!hasRemote()) { openSettings(); return; }
+        runSync({ silent: false });
+      });
+    }
     if ($("statStore")) $("statStore").addEventListener("click", openStorageInfo);
     if ($("statShell")) $("statShell").addEventListener("click", openAbout);
 
@@ -1713,15 +2422,11 @@
     var title = $("docTitle");
     title.addEventListener("input", function () {
       if (!state.doc) return;
-      clearTimeout(state.titleTimer);
-      state.titleTimer = setTimeout(function () {
-        if (!state.doc) return;
-        global.XMarkStore.saveDoc(state.doc.id, { title: title.value }).then(function (meta) {
-          state.doc = meta;
-          syncDocumentTitle(meta.title);
-          library.render(global.XMarkStore.listDocs(), meta.id);
-        }).catch(function () {});
-      }, 500);
+      // 标题也是「未保存内容」：以前这里只挂 500ms 定时器、不置 dirty，
+      // 于是换版自动刷新 / 关页面前的三个兜底全都不会管它，新标题会静默丢。
+      state.dirty = true;
+      setSaveState("dirty", "未保存");
+      scheduleSave();
     });
     title.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter") {
@@ -1730,13 +2435,28 @@
       }
     });
     title.addEventListener("blur", function () {
-      if (state.doc && title.value.trim() !== state.doc.title) {
-        global.XMarkStore.saveDoc(state.doc.id, { title: title.value }).then(function (meta) {
-          state.doc = meta;
-          syncDocumentTitle(meta.title);
-          library.render(global.XMarkStore.listDocs(), meta.id);
-        }).catch(function () {});
-      }
+      flushPendingSave("标题失焦").catch(function () { /* 已提示 */ });
+    });
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState !== "hidden" || !state.dirty) return;
+      // 先同步写一份草稿：切后台时异步落盘可能被冻结/限流
+      writeDraftSync();
+      saveNow("切换到后台");
+    });
+    global.addEventListener("pagehide", function () {
+      if (!state.dirty) return;
+      writeDraftSync();
+      saveNow("页面关闭");
+    });
+    global.addEventListener("beforeunload", function (ev) {
+      if (!state.dirty) return;
+      // 同步草稿 + 异步保存一起上：location.reload() 不会等 Promise，
+      // 只有 localStorage 这一步是「离开前一定写完」的。
+      writeDraftSync();
+      saveNow("关闭页面");
+      ev.preventDefault();
+      ev.returnValue = "";
     });
 
     $("findInput").addEventListener("input", debounce(function () { updateFind(); }, 120));
@@ -1816,20 +2536,6 @@
         ev.preventDefault();
       }
     }, true);
-
-    document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "hidden" && state.dirty) saveNow("切换到后台");
-    });
-    global.addEventListener("pagehide", function () {
-      if (state.dirty) saveNow("页面关闭");
-    });
-    global.addEventListener("beforeunload", function (ev) {
-      if (state.dirty) {
-        saveNow("关闭页面");
-        ev.preventDefault();
-        ev.returnValue = "";
-      }
-    });
 
     setupDropZone();
     paintThemeButton();
@@ -1947,9 +2653,6 @@
       bindOutlineClicks();
       bindEvents();
       setupFrameless();
-      await restoreSession();
-      paintHost();
-      paintStorage();
       if (!state.settings.ui.sidebar) {
         $("sidebar").classList.add("is-hidden");
         $("btnSidebar").setAttribute("aria-pressed", "false");
@@ -1959,12 +2662,28 @@
         $("btnOutline").setAttribute("aria-pressed", "true");
         $("navOutline").classList.add("is-active");
       }
-      paintStorage();
       paintThemeButton();
+      paintSyncState(hasRemote() ? "idle" : "off", hasRemote() ? "同步" : "未配置同步");
+
+      /* 外壳就绪 ≠ 编辑器就绪。
+       *
+       * 以前这里 await restoreSession()，而 restoreSession → openDoc → ensureCritical 要等
+       * 592KB 的 lute：弱网 1Mbps 下用户盯着转圈 4.7s 才能看到侧栏和编辑区。
+       * 现在：先把外壳交出来（侧栏/顶栏/按钮立刻可用），文档打开退到后台；
+       * 打开过程中编辑区显示骨架，内核到齐再挂 Vditor（见 openDoc / onEditorReady）。 */
       if ($("bootScreen")) $("bootScreen").hidden = true;
       $("app").setAttribute("data-ready", "1");
       state.booted = true;
       paintIconSlots(document);
+
+      restoreSession().catch(function (err) {
+        console.error("[app] 恢复会话失败：", err);
+        showEditorError("恢复文档失败：" + (err.message || err));
+      });
+      // 开了「保存后自动同步」的人，启动时也顺带同步一次（等文档先打开，别抢带宽）
+      if (state.settings.remote.autoSync && hasRemote()) {
+        global.setTimeout(function () { runSync({ silent: true }); }, 6000);
+      }
     } catch (err) {
       console.error("[app] 启动失败：", err);
       if ($("bootScreen")) {
@@ -1986,6 +2705,10 @@
     state: state,
     openDoc: openDoc,
     saveNow: saveNow,
+    /** pwa.js 换版刷新前会 await 它；没有它就只能「先刷新再祈祷落盘完成」。 */
+    flushPendingSave: flushPendingSave,
+    hasUnsaved: function () { return !!state.dirty; },
+    checkUpdate: checkUpdate,
     newDoc: newDoc,
     importFolder: importFolder,
     settings: openSettings,
@@ -1995,6 +2718,9 @@
     copyMarkdown: copyMarkdown,
     openFind: openFind,
     updateFind: updateFind,
-    replaceAll: replaceAll
+    replaceAll: replaceAll,
+    // e2e 用：把「粘贴图片」这条链路暴露出来，免得为了测试去造一个真实的剪贴板事件
+    uploadImage: uploadImageFromEditor,
+    runSync: runSync
   };
 })(window);

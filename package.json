@@ -9,6 +9,8 @@
     "check": "node scripts/check.mjs",
     "verify": "node scripts/verify.mjs",
     "test": "node scripts/check.mjs && node scripts/verify.mjs",
+    "test:sync": "node tools/test-sync.mjs && node tools/test-remote.mjs",
+    "test:e2e": "node tools/e2e-sync.mjs",
     "test:stories": "node tools/e2e-userstories.mjs",
     "vendor:sync": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/sync-vendor.ps1",
     "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-icons.ps1"

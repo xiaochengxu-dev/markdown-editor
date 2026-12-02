@@ -98,7 +98,6 @@ const CORE = [
   // Vditor（vendored 编辑器内核）：首屏不带 katex/mermaid/highlight，按需进运行时缓存
   "./vendor/vditor/dist/index.min.js",
   "./vendor/vditor/dist/index.css",
-  "./vendor/vditor/dist/method.min.js",
   "./vendor/vditor/dist/js/lute/lute.min.js",
   "./vendor/vditor/dist/js/i18n/zh_CN.js",
   "./vendor/vditor/dist/js/icons/ant.js",
@@ -106,6 +105,8 @@ const CORE = [
   "./js/host.js",
   "./js/shell-mock.js",
   "./js/store.js",
+  "./js/remote.js",
+  "./js/sync.js",
   "./js/editor.js",
   "./js/library.js",
   "./js/app.js",
