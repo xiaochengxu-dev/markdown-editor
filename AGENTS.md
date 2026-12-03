@@ -41,6 +41,14 @@ npm run test:sync       # 同步引擎单测 + 远端
   `<link>` 少了就是样式丢了。**JS 不做合并**（`vendor/vditor` 会按自身 script.src 定位资源）。
 - **性能与云同步的取舍以实测为准**：[docs/性能与云同步评估.md](docs/性能与云同步评估.md) 里是基线数据，
   改同步 / 首屏 / 存储前先看它，别凭直觉。
+- **SW 预缓存不能只靠 `CORE`**：`CORE` 是源码路径，而线上页面请求的是发布期合并出来的
+  `bundle/css-assets-*.css`。`sw.js` 的 `precachePageAssets()` 会在 install 阶段解析已缓存的
+  index / host-check / offline，把页面真正引用的同源资源补进缓存——**删了它，「装完 SW 立刻断网再打开」
+  就会整页没样式**（2026-12-03 真实回归，修复见 `33fcf89`、记录见验收记录 §16）。
+  同时**别把 `CORE` 里的 XUI 六件套删掉**：`offline.html` 引的是 `vendor/xui/css/xui.css`，靠 `@import`
+  拉起它们，删了离线兜底页会光秃秃。回归守卫是 `npm run test:e2e` 的 G 段（模拟线上打包 + 离线重载）。
+- **`?v=<buildId>` 是发布期注入的**：本地 `serve.mjs` / `file://` 看不到 `?v=` 是正常的；线上只有带
+  `?v=` 的才吃一年 `immutable`，不带的仍是 7 天兜底。别为了「本地也能看到版本号」把注入逻辑搬进 `web/`。
 - `web/vendor/` 是第三方代码快照，升级走 `tools/sync-vendor.ps1`，不要手改快照里的文件。
 - 本机只有 Windows PowerShell 5.1（没有 `pwsh`）：文档里的 `pwsh ...` 要换成
   `powershell -NoProfile -ExecutionPolicy Bypass -File ...`。

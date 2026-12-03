@@ -101,7 +101,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
 | `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV，70 条断言） |
-| `npm run test:e2e` | 浏览器端到端验收（38 条断言，含冲突副本、同步状态面板；需本机 Chrome + `npm i --no-save puppeteer-core`） |
+| `npm run test:e2e` | 浏览器端到端验收（42 条断言，含冲突副本、同步状态面板、离线首访样式；需本机 Chrome + `npm i --no-save puppeteer-core`） |
 | `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
 | `npm run vendor:sync` | 从参考仓库同步 XUI / Vditor 到 `web/vendor/`（Windows PowerShell 5.1+ / PowerShell 7 均可） |
 | `npm run icons` | 由 `web/icons/icon.svg` 生成全部栅格图标（System.Drawing，脚本兼容 5.1 与 7） |
