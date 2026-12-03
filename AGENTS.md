@@ -33,6 +33,12 @@ npm run test:sync       # 同步引擎单测 + 远端
 
 ## 坑
 
+- **首屏门槛不能合回去**：`boot()` 里 `data-ready` 只表示外壳可交互，编辑器（`lute` 约 592KB gz）
+  在后台挂载——**别改回 `await restoreSession()` 再交外壳**，那会把弱网首屏从「立即可交互」打回「等内核」。
+  依据与推演见 [docs/性能与云同步评估.md](docs/性能与云同步评估.md) §2.2。
+- **发布时 CSS 会被合并**：流水线在注入前跑 `bundle_same_origin_css`，9 个样式合成
+  `bundle/css-assets-*.css`（`print.css` 带 `media` 不参与）。改 `web/css/*` 不用管，但别以为线上的
+  `<link>` 少了就是样式丢了。**JS 不做合并**（`vendor/vditor` 会按自身 script.src 定位资源）。
 - **性能与云同步的取舍以实测为准**：[docs/性能与云同步评估.md](docs/性能与云同步评估.md) 里是基线数据，
   改同步 / 首屏 / 存储前先看它，别凭直觉。
 - `web/vendor/` 是第三方代码快照，升级走 `tools/sync-vendor.ps1`，不要手改快照里的文件。
