@@ -1,4 +1,4 @@
-﻿# 墨匣 XNote — 同步 vendored 三方资源（XUI + Vditor）
+# 墨匣 XNote — 同步 vendored 三方资源（XUI + Vditor）
 #
 # 这两个目录是「pin 住的三方代码」，不属于本仓库的业务代码：
 #   web/vendor/xui/      ← D:\xiaochengxu-dev\ui 的 css/ + js/ + LICENSE
@@ -32,7 +32,7 @@ $vditor = Join-Path $vendor 'vditor'
 $vdDist = Join-Path $vditor 'dist'
 
 if (-not (Test-Path (Join-Path $XuiPath 'css\xui.css'))) {
-  throw "找不到 XUI：$XuiPath（可用 -XuiPath 指定 xiaozhai-dev-ui 仓库路径）"
+  throw "找不到 XUI：$XuiPath（可用 -XuiPath 指定 ui 仓库路径）"
 }
 
 Write-Host "[1/4] 同步 XUI ← $XuiPath" -ForegroundColor Cyan
