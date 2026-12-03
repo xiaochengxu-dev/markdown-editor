@@ -177,6 +177,35 @@ for (const name of htmlNames) {
   if (await writeIfChanged(file, next, "web/" + name + " 资源 ?v=")) changes += 1;
 }
 
+// 3.6) manifest 里的图标/截图也带 ?v=<buildId>
+//      HTML 的 <link rel=icon> 版本化了，但安装器读的是 manifest 里那几个 src；
+//      不版本化的话改图标后「已装到桌面」的图标最多旧 7 天（规范 WEB-50）。
+for (const name of await fs.readdir(ROOT)) {
+  if (!name.endsWith(".webmanifest")) continue;
+  const file = join(ROOT, name);
+  let data;
+  try {
+    data = JSON.parse(await readText(file));
+  } catch {
+    continue;
+  }
+  let touched = false;
+  for (const key of ["icons", "screenshots"]) {
+    for (const item of data[key] || []) {
+      if (!item || typeof item.src !== "string" || !item.src) continue;
+      const base = item.src.replace(/[?&]v=[^&]*/, "").replace(/\?$/, "");
+      const next = base + (base.includes("?") ? "&" : "?") + "v=" + buildId;
+      if (next !== item.src) {
+        item.src = next;
+        touched = true;
+      }
+    }
+  }
+  if (touched && (await writeIfChanged(file, JSON.stringify(data, null, 2) + "\n", "web/" + name + " 图标 ?v="))) {
+    changes += 1;
+  }
+}
+
 // 4) 写回后自证：发布脚本会紧接着 rsync，注入错了必须在这里就失败
 if (!DRY_RUN) {
   const finalSw = await readText(swPath);
