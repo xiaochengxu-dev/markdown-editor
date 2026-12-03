@@ -27,7 +27,8 @@ wh_step "2/6 门禁：语法 + 静态站契约"
 command -v node >/dev/null 2>&1 || wh_die "PATH 里没有 node（应在 ~/opt/node22/bin）"
 ( cd "$WS" && node scripts/check.mjs && node scripts/verify.mjs )
 
-wh_step "3/6 注入 build-id（$WH_BUILD_ID）"
+wh_step "3/6 合并同源 CSS + 注入 build-id（$WH_BUILD_ID）"
+bundle_same_origin_css "$WS/web"
 # 用本仓自带注入器：它同时写 build.json / sw.js VERSION / 页面 meta / 资源 ?v=<build-id>，
 # 并且本地 `--dry-run` 跑的就是这条路径（口径一致，见 docs/参考与取舍.md）。
 ( cd "$WS" && node scripts/inject-build-id.mjs --root web --build-id "$WH_BUILD_ID" --commit "$WH_SHA" )
