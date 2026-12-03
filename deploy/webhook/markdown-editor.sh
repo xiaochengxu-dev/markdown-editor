@@ -28,6 +28,8 @@ command -v node >/dev/null 2>&1 || wh_die "PATH 里没有 node（应在 ~/opt/no
 ( cd "$WS" && node scripts/check.mjs && node scripts/verify.mjs )
 
 wh_step "3/6 注入 build-id（$WH_BUILD_ID）"
+# 用本仓自带注入器：它同时写 build.json / sw.js VERSION / 页面 meta / 资源 ?v=<build-id>，
+# 并且本地 `--dry-run` 跑的就是这条路径（口径一致，见 docs/参考与取舍.md）。
 ( cd "$WS" && node scripts/inject-build-id.mjs --root web --build-id "$WH_BUILD_ID" --commit "$WH_SHA" )
 
 if [ "$WH_DRY_RUN" = "1" ]; then
@@ -74,10 +76,8 @@ for p in / /manifest.webmanifest /host-check.html; do
   [ "$code" = "200" ] || wh_die "https://$SITE_HOST$p -> HTTP $code"
 done
 
-COMP_HEAD=$(verify_curl -o /dev/null -D - -H 'Accept-Encoding: gzip' \
-  "https://$SITE_HOST/css/app.css?nocache=$STAMP" | tr -d '\r')
-printf '%s\n' "$COMP_HEAD" | grep -qi '^content-encoding: *gzip' \
-  || wh_die "线上文本资源没有 gzip（检查预压缩产物与 gzip_static）"
+# 缓存四层 + gzip/br 双命中（探针自动挑，见 lib/common.sh 的 pick_probe）
+assert_static_delivery "$SITE_HOST" "$WH_BUILD_ID" /css/app.css "$WS/web" /
 
 mkdir -p "$WH_HOME/state"
 python3 - "$WH_HOME/state/$WH_PROJECT.last-deploy.json" "$WH_BUILD_ID" "$WH_SHA" "$SITE_HOST" <<'PY'

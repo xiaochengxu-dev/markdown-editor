@@ -11,6 +11,13 @@
  *   1. web/build.json    {buildId, commit, commitShort, builtAt}（服务端 no-store，SW 不拦截）
  *   2. web/sw.js         const VERSION = "<buildId>"  → 缓存名随发布变，旧缓存 activate 时清掉
  *   3. web/*.html        <meta name="build-id" content="<buildId>">
+ *                        以及页面里本地 css/js/图片引用补上 ?v=<buildId>
+ *
+ * 为什么第 3 条多了 ?v=：站内资源没有内容哈希，不带版本号就只能吃 nginx 的 7 天缓存，
+ * 发布后表现为「新页面 + 旧样式/旧脚本」，而且 build-id 换版也救不回来。
+ * 带上 ?v= 才命中一年 immutable，换 build 就是换 URL。补不全直接失败，不静默上线。
+ *（其它站点由 webhook 的共享注入器做同一件事；本仓按 docs/参考与取舍.md 的取舍
+ * 保留这份 Node 实现，好处是本地 `--dry-run` 看到的就是线上会得到的东西。）
  *
  * 幂等：同一个 buildId 重复执行，内容不变、退出码仍是 0。发布流水线偶尔会被重跑
  *（GitHub 重投 / 手工 requeue），幂等是它敢重试的前提。
@@ -151,6 +158,22 @@ for (const name of htmlNames) {
   if (await writeIfChanged(file, next, "web/" + name + " meta")) changes += 1;
 }
 
+// 3.5) 页面资源版本化：本地 css/js/图片引用补 ?v=<buildId>
+//      外链 / data: / 锚点不动；已经带查询串的（含占位符）不动。
+const assetRe = /(\b(?:src|href)=)(["'])([^"']+)\2/gi;
+const ASSET_EXT = /\.(?:css|js|png|jpe?g|svg|ico|webp|woff2?)$/i;
+const EXTERNAL_RE = /^(?:https?:|\/\/|data:|mailto:|tel:|#)/i;
+for (const name of htmlNames) {
+  const file = join(ROOT, name);
+  const text = await readText(file);
+  const next = text.replace(assetRe, (all, pre, quote, url) => {
+    if (EXTERNAL_RE.test(url) || url.includes("?") || url.includes("#")) return all;
+    if (!ASSET_EXT.test(url)) return all;
+    return pre + quote + url + "?v=" + buildId + quote;
+  });
+  if (await writeIfChanged(file, next, "web/" + name + " 资源 ?v=")) changes += 1;
+}
+
 // 4) 写回后自证：发布脚本会紧接着 rsync，注入错了必须在这里就失败
 if (!DRY_RUN) {
   const finalSw = await readText(swPath);
@@ -166,6 +189,21 @@ if (!DRY_RUN) {
   const index = await readText(join(ROOT, "index.html"));
   if (!index.includes('name="build-id" content="' + buildId + '"')) {
     console.error("[inject] 自检失败：index.html 没有本次 build-id（前端将无法发现新版本）");
+    process.exit(1);
+  }
+  // 资源版本化自检：漏一个就等于那一个资源继续吃 7 天缓存
+  const missing = [];
+  for (const name of htmlNames) {
+    const text = await readText(join(ROOT, name));
+    for (const m of text.matchAll(/(?:src|href)=["']([^"']+)["']/gi)) {
+      const url = m[1];
+      if (EXTERNAL_RE.test(url) || !ASSET_EXT.test(url.split("?")[0])) continue;
+      if (!url.includes("?v=")) missing.push(name + ": " + url);
+    }
+  }
+  if (missing.length > 0) {
+    console.error("[inject] 自检失败：这些本地资源没带 ?v=（会吃 7 天缓存）：");
+    for (const item of missing.slice(0, 10)) console.error("  " + item);
     process.exit(1);
   }
 }
