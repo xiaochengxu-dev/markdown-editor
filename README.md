@@ -222,16 +222,16 @@ git push origin main
   → GitHub webhook（https://webhook.xiaochengxu.dev/hooks/github，HMAC）
   → mf01 worker 认领 → projects/markdown-editor.sh
       同步仓库 → 门禁（node scripts/check.mjs && node scripts/verify.mjs）
-      → 注入 build-id（build.json / sw.js VERSION / 页面 meta）
-      → 预压缩文本资源（lib/precompress.py，产出 .gz）
+      → 合并同源 CSS（9 份 → bundle/）并注入 build-id（页面 meta / sw.js VERSION / 资源 ?v=）
+      → 预压缩文本资源（lib/precompress.py，产出 .gz + .br）
       → rsync 到香港 /srv/sites/xiaochengxu/markdown-editor/releases/<build-id>
       → 切 current 软链 → 线上 curl 自校验（抖动自动重试）
 ```
 
 - 缓存口径：`build.json` 是 `no-store`，`sw.js` 是 `no-cache` + `Service-Worker-Allowed: /`；
-  香港前端给静态资源 7 天 max-age，换版本靠 SW 的条件请求重验证（见 [docs/发布与运维.md](docs/发布与运维.md) §5.1）；
-  版本切换靠 build-id（`20261201T031858Z-16d9e0c` 形式），不靠文件名哈希。
-- 压缩口径：发布时预压缩 + 前端 gzip 直出（省掉每请求的实时压缩）；当前线上只有 gzip（`br=0`）。
+  页面引用在发布时补 `?v=<build-id>`（一年 `immutable`），HTML 走 `stale-while-revalidate`，
+  漏加版本号的同源资源有 7 天兜底缓存。
+- 压缩口径：发布时预压缩 + 前端 `br`/`gzip` 直出（省掉每请求的实时压缩）；当前两种编码都已上线。
 - 发布门禁与本地 `npm test` 是同一条命令；门禁不过就不发布，线上保持上一次成功版本。
 - 回滚 = 把 `current` 软链指回上一个 release，或用上一个 commit 重发一次。
 - 注册、密钥、回滚、排障：[deploy/webhook/README.md](deploy/webhook/README.md) 与
@@ -242,8 +242,8 @@ git push origin main
 ## 已知边界
 
 - **已上线，也没有 CDN**：版本切换靠 `build-id`（页面、SW、build.json 三处同源），不靠文件名哈希；
-  站点托管在香港静态前端（`xiaochengxu-static` 容器，TLS 1.3 + HTTP/2 + HSTS，**没有 HTTP/3**，
-  没有边缘缓存）。协议细节见 [docs/发布与运维.md](docs/发布与运维.md) §11。
+  站点托管在香港静态前端（`xiaochengxu-static` 容器，TLS 1.3 + HTTP/2 + HSTS；入口回 `Alt-Svc: h3`
+  广告 HTTP/3，细节由前端维护，没有边缘缓存）。协议细节见 [docs/发布与运维.md](docs/发布与运维.md) §11。
 - **换域 = 换 origin**：浏览器按 origin 隔离 IndexedDB / SW / localStorage。旧域 `markdown.xiaozhai.dev`
   **已下线**，`markdown.xiaochengxu.dev` 301 到正式入口 `markdown-editor.xiaochengxu.dev`；
   域名换了不会带走本地库，搬家用「导出 → 导入」或给两边配同一个远端同步；XShell 里的应用同样按 origin 归属。
