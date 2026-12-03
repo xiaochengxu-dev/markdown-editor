@@ -76,11 +76,14 @@ if (!/^[0-9A-Za-z._-]+$/.test(buildId)) {
 }
 
 const builtAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+// 五个字段是全站统一 schema（.github/docs/webapp-spec.md WEB-44）：
+// repo 少了，跨站比对/排障时就得靠猜「这个 build 是哪来的」。
 const buildJson = {
   buildId,
   commit,
   commitShort: commit.slice(0, 7),
   builtAt,
+  repo: "xiaochengxu-dev/markdown-editor",
 };
 
 async function readText(file) {
