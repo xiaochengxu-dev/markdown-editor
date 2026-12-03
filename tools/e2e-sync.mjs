@@ -568,6 +568,66 @@ try {
     check("文档库里也看得到冲突副本", libHasConflict);
   }
 
+  /* ---------- G. 离线首访：发布期合并出来的 bundle 也要进预缓存 ---------- */
+  console.log("\n[G] 离线首访：合并后的 bundle 必须进预缓存（否则「装完立刻断网」= 没样式）");
+  const WEB_BUNDLED = join(TMP, "web-bundled");
+  await copyDir(WEB, WEB_BUNDLED);
+  const indexHtml = await fs.readFile(join(WEB_BUNDLED, "index.html"), "utf8");
+  const styleTags = [...indexHtml.matchAll(/<link[^>]+rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
+  const cssPaths = styleTags
+    .map((tag) => (tag.match(/href="([^"]+)"/) || [])[1] || "")
+    .filter((href) => href && !/print\.css/.test(href))
+    .map((href) => join(WEB_BUNDLED, href.replace(/^\.\//, "").split("?")[0]));
+  let bundleText = "";
+  for (const f of cssPaths) bundleText += (await fs.readFile(f, "utf8")) + "\n";
+  await fs.mkdir(join(WEB_BUNDLED, "bundle"), { recursive: true });
+  await fs.writeFile(join(WEB_BUNDLED, "bundle", "css-assets-e2e.css"), bundleText, "utf8");
+  // 页面只留 bundle + print.css，模拟线上发布期的「9 份合并成 1 份」
+  let bundledHtml = indexHtml;
+  for (const tag of styleTags) {
+    if (/print\.css/.test(tag)) continue;
+    bundledHtml = bundledHtml.replace(tag, "");
+  }
+  bundledHtml = bundledHtml.replace(/<\/head>/i, '  <link rel="stylesheet" href="bundle/css-assets-e2e.css" />\n</head>');
+  await fs.writeFile(join(WEB_BUNDLED, "index.html"), bundledHtml, "utf8");
+
+  const PORT2 = await freePort();
+  servers.push(start(process.execPath, ["tools/serve.mjs", String(PORT2), WEB_BUNDLED]));
+  const up2 = await waitHttp("http://127.0.0.1:" + PORT2 + "/");
+  check("模拟线上的打包站点已就绪", up2);
+
+  const pageG = await browserA.newPage();
+  const logsG = [];
+  pageG.on("pageerror", (err) => logsG.push(err.message));
+  await pageG.goto("http://127.0.0.1:" + PORT2 + "/", { waitUntil: "domcontentloaded", timeout: 20000 });
+  const controlled = await pageG
+    .waitForFunction(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: 30000 })
+    .then(() => true)
+    .catch(() => false);
+  check("SW 已接管页面", controlled);
+
+  const cachedBundle = await pageG.evaluate(async () => {
+    const keys = await caches.keys();
+    for (const k of keys) {
+      const c = await caches.open(k);
+      const hit = await c.match("bundle/css-assets-e2e.css", { ignoreSearch: true });
+      if (hit) return k;
+    }
+    return null;
+  });
+  check("安装期把 bundle 预缓存了", !!cachedBundle, String(cachedBundle));
+
+  await pageG.setOfflineMode(true);
+  await pageG.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+  await sleep(1500);
+  const offlineStyle = await pageG.evaluate(() => ({
+    var: getComputedStyle(document.documentElement).getPropertyValue("--bg-base").trim(),
+    sheets: document.styleSheets.length
+  }));
+  check("离线重载后样式仍生效（--bg-base 有值）", !!offlineStyle.var, JSON.stringify(offlineStyle));
+  await pageG.setOfflineMode(false);
+  await pageG.close();
+
   /* ---------- F. 控制台无报错 ---------- */
   const errs = (page.__logs || []).filter((line) => !/favicon|404 \(Not Found\)/.test(line));
   check("主页面控制台没有 JS 报错", errs.length === 0, errs.slice(0, 3).join(" | "));

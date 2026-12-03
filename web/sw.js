@@ -119,7 +119,15 @@ const ASSET_RE = /\.(?:css|js|mjs|json|webmanifest|png|jpe?g|gif|svg|webp|ico|wo
 const VENDOR_EXTRAS_RE = /\/vendor\/vditor\/dist\/js\/(?:katex|mermaid|highlight)/i;
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(precache());
+  event.waitUntil(
+    (async () => {
+      const cache = await precache();
+      // CORE 是「源码里的路径」，而发布流水线会把同源样式合并成 bundle/css-assets-<hash>.css
+      // （见 AGENTS.md「发布时 CSS 会被合并」）——页面真正请求的是 bundle，不在 CORE 里。
+      // 不补这一步：「装完立刻断网 → 再打开」会拿到 504 而不是样式。
+      await precachePageAssets(cache);
+    })(),
+  );
 });
 
 self.addEventListener("activate", (event) => {
@@ -190,6 +198,68 @@ async function precache() {
       } catch (err) {
         /* 单个资源失败不阻断全部：宁可少一个图标，也不要整站没有 SW。
          * 真缺了关键文件时，导航兜底会退到 offline.html，用户看到的是「离线」而不是白屏。 */
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: PRECACHE_CONCURRENCY }, worker));
+  return cache;
+}
+
+/**
+ * 预缓存「页面里真正引用的同源资源」。
+ *
+ * 为什么不能只靠 CORE：CORE 写死的是源码路径，而发布流水线在注入前会把 9 个同源样式
+ * 合并成 `bundle/css-assets-<hash>.css`（源文件还在，但页面不再引用它们）。
+ * 于是「装完立刻断网再打开」时，HTML 从缓存出得来、样式却没人预缓存过 → 一屏无样式的白字。
+ *
+ * 做法：把已经缓存下来的 HTML 解析一遍，取其中的同源 `<link href>` / `<script src>`，
+ * 统一**去掉查询串**再缓存（页面请求带 `?v=<buildId>`，`cache.match(..., { ignoreSearch: true })`
+ * 才能命中同一份）。这样不依赖打包器产物名，也不需要在流水线里回写 CORE。
+ * 任何一步失败都只跳过，不影响 SW 安装。
+ */
+async function precachePageAssets(cache) {
+  const pages = ["./index.html", "./host-check.html", "./offline.html"];
+  const seen = Object.create(null);
+  const queue = [];
+  for (const page of pages) {
+    let html = null;
+    try {
+      html = await cache.match(page);
+    } catch (err) {
+      html = null;
+    }
+    if (!html) continue;
+    let text = "";
+    try {
+      text = await html.text();
+    } catch (err) {
+      continue;
+    }
+    const re = /<(?:link|script)\b[^>]*?(?:href|src)\s*=\s*["']([^"']+)["']/gi;
+    let m;
+    while ((m = re.exec(text))) {
+      const raw = String(m[1] || "").trim();
+      if (!raw) continue;
+      const path = raw.split("#")[0].split("?")[0];
+      if (!/\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf)$/i.test(path)) continue;
+      if (/^(?:data:|blob:|javascript:|about:)/i.test(raw)) continue;
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.indexOf("//") === 0) continue;
+      if (seen[path]) continue;
+      seen[path] = true;
+      queue.push(path);
+    }
+  }
+  if (!queue.length) return;
+  async function worker() {
+    while (queue.length) {
+      const url = queue.shift();
+      try {
+        /* 先看壳缓存里有没有（CORE 已经抓过），有就跳过——省一次条件请求 */
+        if (await cache.match(url, { ignoreSearch: true })) continue;
+        const res = await fetch(new Request(url, { cache: "no-cache" }));
+        if (res && res.ok) await cache.put(url, res);
+      } catch (err) {
+        /* 单个失败不阻断：缺一个资源也比整站没有 SW 好 */
       }
     }
   }
