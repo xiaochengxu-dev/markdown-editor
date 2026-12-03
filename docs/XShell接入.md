@@ -3,7 +3,7 @@
 本文说明「墨匣 XNote」如何作为应用装进 **XShell v0.2**（Windows 宿主：Rust + WebView2），
 以及在没有壳时（浏览器 / PWA / file://）每一处能力如何降级。
 
-- 壳的契约以 `D:\work\xiaozhai-dev\docs\xshell-v0.2-能力契约.md` 为准（bridge 0.2，含 §18 实现偏差登记）；
+- 壳的契约以 `D:\xiaochengxu-dev\xshell\docs\xshell-v0.2-能力契约.md` 为准（bridge 0.2，含 §18 实现偏差登记）；
   本文只写**本应用用到的部分**与自己的口径。
 - 应用侧的桥接层是 `web/js/host.js`（全局单例 `window.XMarkHost`），模拟壳是 `web/js/shell-mock.js`。
 - 设计取舍见 `docs/产品与架构.md` §7；验收步骤见 `docs/验收清单.md` 的「XShell」一节。

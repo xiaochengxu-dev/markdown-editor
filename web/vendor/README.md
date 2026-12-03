@@ -16,7 +16,7 @@ npm run vendor:sync        # 等价于 pwsh/powershell -File tools/sync-vendor.p
 
 脚本会：
 
-1. 从 `D:\work\xiaozhai-dev-ui` 复制 `css/` + `js/` + `LICENSE`；
+1. 从 `D:\xiaochengxu-dev\ui` 复制 `css/` + `js/` + `LICENSE`；
 2. `npm install vditor@3.11.3` 到 `.tmp-vendor/`，再按白名单裁剪复制：
    `index.min.js` / `index.css` / `method.min.js` / `images/` / `js/lute` / `js/katex` /
    `js/mermaid` / `js/i18n` / `js/icons` / `css/content-theme` /

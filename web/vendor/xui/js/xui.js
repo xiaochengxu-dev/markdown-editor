@@ -1,5 +1,5 @@
 /* ==========================================================================
- * Xiaozhai Dev UI (XUI) — Bootstrap & Unified Facade
+ * Xiaochengxu Dev UI (XUI) — Bootstrap & Unified Facade
  * Load order:
  *   <script src="js/theme.js"></script>
  *   <script src="js/i18n.js"></script>

@@ -1,7 +1,7 @@
 ﻿# 墨匣 XNote — 同步 vendored 三方资源（XUI + Vditor）
 #
 # 这两个目录是「pin 住的三方代码」，不属于本仓库的业务代码：
-#   web/vendor/xui/      ← D:\work\xiaozhai-dev-ui 的 css/ + js/ + LICENSE
+#   web/vendor/xui/      ← D:\xiaochengxu-dev\ui 的 css/ + js/ + LICENSE
 #   web/vendor/vditor/   ← npm vditor（按需裁剪，去掉 mathjax/graphviz/echarts 等用不上的渲染器）
 #
 # 升级流程：改下面的版本号 → 跑本脚本 → 本地打开 host-check.html + 编辑一篇含公式/Mermaid 的文档 →
@@ -10,10 +10,10 @@
 # 用法（Windows PowerShell 5.1 与 PowerShell 7 都能跑）：
 #   node 环境里：npm run vendor:sync
 #   直接跑：    powershell -NoProfile -ExecutionPolicy Bypass -File tools/sync-vendor.ps1
-#   换来源：    powershell -File tools/sync-vendor.ps1 -XuiPath D:\work\xiaozhai-dev-ui -VditorVersion 3.11.3
+#   换来源：    powershell -File tools/sync-vendor.ps1 -XuiPath D:\xiaochengxu-dev\ui -VditorVersion 3.11.3
 [CmdletBinding()]
 param(
-  [string]$XuiPath = 'D:\work\xiaozhai-dev-ui',
+  [string]$XuiPath = 'D:\xiaochengxu-dev\ui',
   [string]$VditorVersion = '3.11.3',
   [string]$NpmPrefix = ''
 )
