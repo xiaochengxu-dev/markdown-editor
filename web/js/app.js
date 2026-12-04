@@ -2413,8 +2413,34 @@
     if (host.state.kind !== "xshell" || !host.state.chrome.frameless) return;
     if ($("windowControls")) $("windowControls").hidden = false;
     if ($("winMin")) $("winMin").addEventListener("click", function () { host.minimize().catch(function () {}); });
-    if ($("winMax")) $("winMax").addEventListener("click", function () { host.toggleMaximize().catch(function () {}); });
+
+    // 最大化后按钮要变「还原」：壳 0.5.7 起 win.chrome 返回 maximized，
+    // 并在状态变化（Win+↑ / 拖到边缘 / 双击标题栏）时推 win.state。
+    var ICON_MAX = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+    var ICON_RESTORE = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="4.2" width="5.6" height="5.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.2 4.2V2h5.8v5.6H7.8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+    var maxBtn = $("winMax");
+    function setMaximized(on) {
+      if (maxBtn) maxBtn.innerHTML = on ? ICON_RESTORE : ICON_MAX;
+    }
+    function toggleMax() {
+      host.toggleMaximize().then(function (r) {
+        if (r && "maximized" in r) setMaximized(!!r.maximized);
+      }).catch(function () {});
+    }
+    if (maxBtn) maxBtn.addEventListener("click", function () { toggleMax(); });
     if ($("winClose")) $("winClose").addEventListener("click", function () { host.closeWindow().catch(function () {}); });
+
+    // 初始状态 + 跟随壳推来的状态变化（旧壳没有这两个能力，静默保持静态图标）。
+    if (typeof host.windowState === "function") {
+      host.windowState().then(function (r) {
+        if (r && "maximized" in r) setMaximized(!!r.maximized);
+      }).catch(function () {});
+    }
+    if (typeof host.onEvent === "function") {
+      host.onEvent(function (topic, data) {
+        if (topic === "win.state" && data) setMaximized(!!data.maximized);
+      });
+    }
 
     var titlebar = $("titlebar");
     titlebar.addEventListener("pointerdown", function (ev) {
@@ -2424,7 +2450,7 @@
     });
     titlebar.addEventListener("dblclick", function (ev) {
       if (ev.target.closest("button, a, input")) return;
-      host.toggleMaximize().catch(function () {});
+      toggleMax();
     });
 
     var dirs = ["north", "south", "east", "west", "north_east", "north_west", "south_east", "south_west"];

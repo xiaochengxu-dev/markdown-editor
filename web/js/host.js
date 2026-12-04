@@ -388,6 +388,8 @@
     startDrag: function () { return chrome("start_drag"); },
     minimize: function () { return chrome("minimize"); },
     toggleMaximize: function () { return chrome("toggle_maximize"); },
+    /** 只读查询主窗是否最大化（壳 0.5.7+ 返回 `{ ok, maximized }`）。 */
+    windowState: function () { return chrome("state"); },
     closeWindow: function () { return chrome("close"); },
     startResize: startResize,
     onEvent: onEvent,
