@@ -77,7 +77,7 @@
 | `fs.remove` | 删除文档、清理 `exports/`、撤销窗口后的补偿清理 | `fs.own` | 删除失败：文档保留 + Toast；不假装已删 |
 | `fs.dir.pick` | 选一个本地文件夹，递归扫描 `.md` **只读导入** | `fs.dir.external` | 未获批 `EPERM`；浏览器下降级 File System Access / `input webkitdirectory` |
 | `fs.readRange` | 超过 `fs.read` 上限的大文件分段读（4MB/次） | `fs.own` | 一律先 `read`，`ETOOLARGE` 才切 `readRange`；两者都失败则提示「文件过大」 |
-| `win.chrome` | 无边框标题栏：`start_drag` / `minimize` / `toggle_maximize` / `close`（另有 `start_resize`） | `window.frameless` | 隐藏自绘窗口按钮，保留系统标题栏 |
+| `win.chrome` | 无边框标题栏：`start_drag` / `minimize` / `toggle_maximize` / `close` / `state`（只读查最大化）（另有 `start_resize`） | `window.frameless` | 隐藏自绘窗口按钮，保留系统标题栏；`toggle_maximize` / `state` 返回 `{ ok, maximized }`，状态变化时壳推 `win.state { maximized }`（壳 0.5.7+），旧壳静默保持静态图标 |
 | `clipboard`（权限） | 壳放行 `navigator.clipboard` 写剪贴板 | `clipboard` | 退回 `document.execCommand("copy")`；再失败给「手动复制」提示 |
 | `notify`（权限） | 系统通知（导入完成 / 导出完成） | `notify` | 只有 Toast；不申请浏览器通知权限也能用 |
 
