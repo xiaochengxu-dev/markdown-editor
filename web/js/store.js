@@ -145,8 +145,8 @@
       remote: {
         // none | webdav | cos
         kind: "none",
-        webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
-        cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
+        webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote", shell: false },
+        cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "", shell: false },
         enc: { enabled: false, passphrase: "", shell: false },
         /** 「保存到本机」：关掉时只在本会话内存里用，重启就没了。 */
         remember: true,
@@ -184,6 +184,7 @@
         out.remote.webdav.user = str(r.webdav.user);
         out.remote.webdav.pass = str(r.webdav.pass);
         out.remote.webdav.root = trimSlashes(r.webdav.root) || "xnote";
+        out.remote.webdav.shell = !!r.webdav.shell;
       }
       if (r.cos && typeof r.cos === "object") {
         out.remote.cos.bucket = str(r.cos.bucket);
@@ -193,6 +194,7 @@
         out.remote.cos.domain = trimSlashes(splitScheme(r.cos.domain).rest);
         out.remote.cos.secretId = str(r.cos.secretId);
         out.remote.cos.secretKey = str(r.cos.secretKey);
+        out.remote.cos.shell = !!r.cos.shell;
       }
       if (r.enc && typeof r.enc === "object") {
         out.remote.enc.enabled = !!r.enc.enabled;
@@ -223,6 +225,8 @@
   var CONFIG_SCHEMA_VERSION = 1;
   var XUI_PREFS_KEY = "xui.prefs.v1";
   var ENC_CREDENTIAL_ID = "xnote-enc";
+  var WEBDAV_CREDENTIAL_ID = "xnote-webdav";
+  var COS_CREDENTIAL_ID = "xnote-cos";
 
   var THEME_MODES = ["dark", "light", "system"];
   var THEME_SKINS = ["amber", "jade", "azure", "violet", "crimson", "slate", "custom"];
@@ -249,6 +253,122 @@
       host.has("credential.save") &&
       host.has("credential.encrypt") &&
       host.has("credential.decrypt"));
+  }
+
+  function shellRequestReady() {
+    var host = global.XMarkHost;
+    return !!(host &&
+      typeof host.credentialRequestReady === "function" &&
+      host.credentialRequestReady() &&
+      typeof host.hasPerm === "function" &&
+      host.hasPerm("net.fetch"));
+  }
+
+  /**
+   * 把能迁的页面密钥迁到壳。读盘与保存共用：保存时用户刚输入的密钥也会在这里
+   * 搬进壳并从 secrets 删除；任一能力/权限/主机迁移失败则保留原值，不丢数据。
+   */
+  async function migratePageCredentials(config, secrets) {
+    if (!isPlainObject(config) || !isPlainObject(secrets)) return false;
+    var app = config.app;
+    if (!isPlainObject(app)) return false;
+    if (isPlainObject(app.remote) && app.remote.remember === false) return false;
+    var changed = false;
+    var host = global.XMarkHost;
+
+    if (shellCredentialReady() &&
+        isPlainObject(secrets.enc) &&
+        typeof secrets.enc.passphrase === "string" &&
+        secrets.enc.passphrase.length > 0) {
+      try {
+        await host.credentialSave(
+          ENC_CREDENTIAL_ID,
+          { passphrase: secrets.enc.passphrase },
+          "墨匣加密口令"
+        );
+        delete secrets.enc.passphrase;
+        if (!Object.keys(secrets.enc).length) delete secrets.enc;
+        if (!isPlainObject(app.remote)) app.remote = {};
+        if (!isPlainObject(app.remote.enc)) app.remote.enc = {};
+        app.remote.enc.shell = true;
+        changed = true;
+      } catch (err) {
+        global.console.warn("[store] 加密口令迁入壳密钥失败，保留 secrets.json：", err);
+      }
+    }
+
+    if (shellRequestReady() && isPlainObject(app.remote)) {
+      var webdav = app.remote.webdav;
+      if (isPlainObject(webdav) &&
+          isPlainObject(secrets.webdav) &&
+          typeof secrets.webdav.pass === "string" &&
+          secrets.webdav.pass.length > 0) {
+        var canWebdav = webdav.shell === true || !!str(webdav.user);
+        if (canWebdav) {
+          try {
+            if (webdav.shell === true) {
+              await host.credentialPatch(WEBDAV_CREDENTIAL_ID, { pass: secrets.webdav.pass });
+            } else {
+              await host.credentialSave(
+                WEBDAV_CREDENTIAL_ID,
+                { pass: secrets.webdav.pass },
+                "墨匣 WebDAV 密钥",
+                "webdav"
+              );
+            }
+            delete secrets.webdav.pass;
+            if (!Object.keys(secrets.webdav).length) delete secrets.webdav;
+            webdav.shell = true;
+            changed = true;
+          } catch (err) {
+            global.console.warn("[store] WebDAV 密钥迁入壳密钥失败，保留 secrets.json：", err);
+          }
+        }
+      }
+
+      var cos = app.remote.cos;
+      if (isPlainObject(secrets.cos)) {
+        var sid = typeof secrets.cos.secretId === "string" ? secrets.cos.secretId : "";
+        var skey = typeof secrets.cos.secretKey === "string" ? secrets.cos.secretKey : "";
+        if (isPlainObject(cos) && cos.shell === true && (sid || skey)) {
+          try {
+            var patch = {};
+            if (sid) patch.secretId = sid;
+            if (skey) patch.secretKey = skey;
+            await host.credentialPatch(COS_CREDENTIAL_ID, patch);
+            if (sid) delete secrets.cos.secretId;
+            if (skey) delete secrets.cos.secretKey;
+            if (!Object.keys(secrets.cos).length) delete secrets.cos;
+            changed = true;
+          } catch (err) {
+            global.console.warn("[store] COS 密钥更新到壳密钥失败，保留 secrets.json：", err);
+          }
+        } else if (!isPlainObject(cos) || cos.shell !== true) {
+          if (sid && skey) {
+            if (!isPlainObject(cos)) {
+              cos = {};
+              app.remote.cos = cos;
+            }
+            try {
+              await host.credentialSave(
+                COS_CREDENTIAL_ID,
+                { secretId: sid, secretKey: skey },
+                "墨匣 COS 密钥",
+                "cos"
+              );
+              delete secrets.cos.secretId;
+              delete secrets.cos.secretKey;
+              if (!Object.keys(secrets.cos).length) delete secrets.cos;
+              cos.shell = true;
+              changed = true;
+            } catch (err) {
+              global.console.warn("[store] COS 密钥迁入壳密钥失败，保留 secrets.json：", err);
+            }
+          }
+        }
+      }
+    }
+    return changed;
   }
 
   function cloneJson(value) {
@@ -742,6 +862,63 @@
       }
     }
 
+    // WebDAV / COS 远端密钥迁到壳密钥管理：壳代发请求，页面只保留 shell 标记。
+    // 需要 net.fetch 权限 + credential.request 能力；任一缺失就整体保持旧路径。
+    if (shellRequestReady() &&
+        isPlainObject(config.app) &&
+        isPlainObject(config.app.remote) &&
+        config.app.remote.remember !== false) {
+      var webdav = config.app.remote.webdav;
+      if (isPlainObject(secrets.webdav) &&
+          typeof secrets.webdav.pass === "string" &&
+          secrets.webdav.pass.length > 0 &&
+          isPlainObject(webdav) &&
+          str(webdav.user)) {
+        try {
+          await global.XMarkHost.credentialSave(
+            WEBDAV_CREDENTIAL_ID,
+            { pass: secrets.webdav.pass },
+            "墨匣 WebDAV 密钥",
+            "webdav"
+          );
+          delete secrets.webdav.pass;
+          if (!Object.keys(secrets.webdav).length) delete secrets.webdav;
+          webdav.shell = true;
+          writeConfig = true;
+          writeSecrets = true;
+        } catch (err) {
+          global.console.warn("[store] WebDAV 密钥迁入壳密钥失败，保留 secrets.json：", err);
+        }
+      }
+      var cos = config.app.remote.cos;
+      if (isPlainObject(secrets.cos) &&
+          typeof secrets.cos.secretId === "string" &&
+          secrets.cos.secretId.length > 0 &&
+          typeof secrets.cos.secretKey === "string" &&
+          secrets.cos.secretKey.length > 0) {
+        if (!isPlainObject(cos)) {
+          cos = {};
+          config.app.remote.cos = cos;
+        }
+        try {
+          await global.XMarkHost.credentialSave(
+            COS_CREDENTIAL_ID,
+            { secretId: secrets.cos.secretId, secretKey: secrets.cos.secretKey },
+            "墨匣 COS 密钥",
+            "cos"
+          );
+          delete secrets.cos.secretId;
+          delete secrets.cos.secretKey;
+          if (!Object.keys(secrets.cos).length) delete secrets.cos;
+          cos.shell = true;
+          writeConfig = true;
+          writeSecrets = true;
+        } catch (err) {
+          global.console.warn("[store] COS 密钥迁入壳密钥失败，保留 secrets.json：", err);
+        }
+      }
+    }
+
     if (secrets.schemaVersion == null) secrets.schemaVersion = CONFIG_SCHEMA_VERSION;
 
     if (writeConfig || writeSecrets) {
@@ -805,14 +982,8 @@
       // 设置里的敏感值覆盖旧 secrets（空字符串也算显式清空）。
       secrets = mergeSecretGroups(secrets, nextSplit.secret);
     }
-    // 壳托管口令时，secrets.json 不再保留口令；壳里的密钥由 credential API 更新/删除。
-    var shellEnc = isPlainObject(app.remote) &&
-      isPlainObject(app.remote.enc) &&
-      app.remote.enc.shell === true;
-    if (shellEnc && isPlainObject(secrets.enc)) {
-      delete secrets.enc.passphrase;
-      if (!Object.keys(secrets.enc).length) delete secrets.enc;
-    }
+    // 刚输入的密钥也可能在这里迁入壳（已有壳状态则 patch 单字段）。
+    await migratePageCredentials(config, secrets);
     // 其它 app 字段原样保留（未知的新版本字段不能因一次保存丢失）。
     if (secrets.schemaVersion == null) secrets.schemaVersion = CONFIG_SCHEMA_VERSION;
 
@@ -1457,7 +1628,10 @@
           enc: Object.assign({}, settings.remote.enc, pRemote.enc)
         })
       }));
-      await backend.saveSettings(settings);
+      var saved = await backend.saveSettings(settings);
+      if (saved && typeof saved === "object" && saved.remote) {
+        settings = normalizeSettings(saved);
+      }
       return settings;
     },
 

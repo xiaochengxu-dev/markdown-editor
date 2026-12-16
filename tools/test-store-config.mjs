@@ -90,8 +90,24 @@ async function boot(files, prefs, options) {
       calls.push("credential.save:" + id);
       return { credential: { id: id, kind: "note", label: label || "", fields: Object.keys(fields || {}) } };
     };
+    host.credentialPatch = async (id, fields) => {
+      if (!credentials[id]) {
+        const err = new Error("凭据不存在");
+        err.code = "EIO";
+        throw err;
+      }
+      Object.assign(credentials[id].fields, JSON.parse(JSON.stringify(fields || {})));
+      calls.push("credential.patch:" + id);
+      return { credential: { id: id, kind: "note", label: credentials[id].label, fields: Object.keys(credentials[id].fields) } };
+    };
     host.credentialEncrypt = async () => "XNOTE-ENC1\niv\ncipher";
     host.credentialDecrypt = async () => "plain";
+  }
+  if (options && options.remote) {
+    host.credentialRequestReady = () => true;
+    host.hasPerm = (name) => name === "net.fetch";
+    host.credentialRequest = async () => ({ status: 200, headers: {}, body: "" });
+    host.ensureNetHost = async () => true;
   }
   const localStorage = memoryStorage(prefs ? { "xui.prefs.v1": JSON.stringify(prefs) } : {});
   const fakeWindow = {
@@ -441,6 +457,54 @@ console.log("\n[8] 加密口令迁入壳凭据，secrets.json 不再保留");
   eq("运行期 settings 知道 shell 托管", store.settings.remote.enc.shell, true);
   eq("其它远端凭据仍在 secrets", secrets.cos.secretKey, "skey-value");
   check("config 中不出现口令明文", noSecretValues(JSON.stringify(config), ["phrase-value"]));
+}
+
+console.log("\n[9] WebDAV/COS 远端密钥迁入壳；后续单字段更新走 patch");
+
+{
+  const files = {
+    "config.json": JSON.stringify({
+      schemaVersion: 1,
+      theme: { mode: "dark", skin: "amber", customAccent: null, density: "default", motion: "full" },
+      app: {
+        remote: {
+          kind: "cos",
+          webdav: { scheme: "https", baseUrl: "dav.example.com/xnote", user: "alice", root: "xnote" },
+          cos: { bucket: "b-1", region: "ap-guangzhou", prefix: "xnote", imagePrefix: "md-img" },
+          enc: { enabled: true },
+          remember: true
+        }
+      }
+    }),
+    "secrets.json": JSON.stringify({
+      schemaVersion: 1,
+      webdav: { pass: "dav-pass", token: "keep-token" },
+      cos: { secretId: "sid-value", secretKey: "skey-value" },
+      enc: { passphrase: "phrase-value" }
+    })
+  };
+  const { store, files: out, credentials } = await boot(files, null, { credential: true, remote: true });
+  const config = parse(out, "config.json");
+  const secrets = parse(out, "secrets.json");
+  eq("WebDAV 密钥进入壳", credentials["xnote-webdav"].fields.pass, "dav-pass");
+  eq("COS 密钥进入壳", credentials["xnote-cos"].fields.secretKey, "skey-value");
+  eq("加密口令进入壳", credentials["xnote-enc"].fields.passphrase, "phrase-value");
+  eq("WebDAV 标记 shell", config.app.remote.webdav.shell, true);
+  eq("COS 标记 shell", config.app.remote.cos.shell, true);
+  eq("加密标记 shell", config.app.remote.enc.shell, true);
+  check("secrets 不再有 WebDAV 密钥", secrets.webdav.pass === undefined);
+  eq("未知 WebDAV 敏感字段保留", secrets.webdav.token, "keep-token");
+  check("secrets 不再有 COS 密钥", !secrets.cos);
+  eq("运行期 WebDAV shell", store.settings.remote.webdav.shell, true);
+  eq("运行期 COS shell", store.settings.remote.cos.shell, true);
+  eq("运行期 COS 密钥为空", store.settings.remote.cos.secretKey, "");
+
+  const next = await store.saveSettings({ remote: { cos: { secretKey: "new-skey" } } });
+  eq("COS 单字段更新保留 SecretId", credentials["xnote-cos"].fields.secretId, "sid-value");
+  eq("COS 单字段更新写入新密钥", credentials["xnote-cos"].fields.secretKey, "new-skey");
+  eq("保存后 COS 仍标记 shell", parse(out, "config.json").app.remote.cos.shell, true);
+  check("保存后 secrets 不写新密钥", parse(out, "secrets.json").cos.secretKey === undefined);
+  eq("保存后运行期 settings 仍为空", next.remote.cos.secretKey, "");
 }
 
 console.log("");

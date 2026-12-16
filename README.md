@@ -101,7 +101,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
 | `npm run test:store` | XShell 配置落盘单测（零依赖）：`settings.json` 迁移、`config.json` / `secrets.json` 拆分与未知字段保留 |
-| `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV，70 条断言） |
+| `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV） |
 | `npm run test:e2e` | 浏览器端到端验收（42 条断言，含冲突副本、同步状态面板、离线首访样式；需本机 Chrome + `npm i --no-save puppeteer-core`） |
 | `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
 | `npm run vendor:sync` | 从参考仓库同步 XUI / Vditor 到 `web/vendor/`（Windows PowerShell 5.1+ / PowerShell 7 均可） |
@@ -118,7 +118,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 
 1. 起本地服务或用线上地址；XShell 托盘 → 面板 → **安装应用** → 填 `http://127.0.0.1:8790/`
    （壳会请求页面并自动发现 `<link rel="manifest">`）。
-2. 审批页会列 4 项权限：
+2. 审批页会列 5 项权限：
 
    | 权限 | 用途 | 不批的后果 |
    |---|---|---|
@@ -126,6 +126,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
    | `window.frameless` | 无边框 + 自绘标题栏（拖动/最小化/最大化/关闭） | 保留系统标题栏 |
    | `clipboard` | 复制 Markdown / HTML | 退回 `navigator.clipboard`，失败时提示手动复制 |
    | `notify` | 导入/导出完成通知 | 只有应用内 Toast |
+   | `net.fetch` | 壳内代发 WebDAV/COS 同步请求（主机仍需另行批准） | 远端同步留在旧 `secrets.json` + 页面 `fetch` 路径 |
 
 3. 打开应用 → 左侧活动栏「能力自检」进 `host-check.html`，逐项确认壳版本、能力清单、私有目录读写。
 4. 验证持久化：写一段 → 状态栏「已保存」→ **关闭窗口** → 重开，内容仍在；
@@ -204,14 +205,14 @@ tools/                     serve.mjs（本地服务）· mock-webdav.mjs（测�
   data/
   ├── library.json      文档索引（标题/时间/置顶/字数，不含正文）
   ├── config.json       XShell 固定配置：theme + app（editor/ui/非敏感 remote）
-  ├── secrets.json      页面级敏感字段（WebDAV 口令、COS SecretId/SecretKey、加密口令）
+  ├── secrets.json      页面级敏感字段（旧壳回退：WebDAV 口令、COS SecretId/SecretKey、加密口令）
   ├── docs/<id>.md      正文：纯 Markdown，别的编辑器也能直接打开
   └── exports/          导出兜底（WebView2 拦截下载时内容不丢）
   ```
 
 - **可迁移**：导出 `.md`，或整目录复制 `docs/`；损坏时能用 `docs/*.md` 重建索引。
-- **配置分开落盘**：XShell 模式下非敏感设置与主题在 `config.json`（壳只备份这一份），页面级敏感字段在 `secrets.json`（壳不读、不备份、不同步、不注入）；缺失时按空处理。旧的 `settings.json` 首次启动时一次性迁移，原文件归档为 `settings.migrated.json` 后移除；浏览器模式仍是原来的 IndexedDB / localStorage。
-- **远端是纯可选、默认零外发**：不配置「远端与同步」时，页面不会发出任何跨域请求；配置后也只在「测试连接 / 立即同步 / 开了自动同步且刚保存过」时才联网。远端地址与敏感字段只存本机（XShell 下敏感字段在 `secrets.json`；可关闭保存，关掉后仅本次会话内存里有效），**不会进导出文件、索引、日志或错误信息**。
+- **配置分开落盘**：XShell 模式下非敏感设置与主题在 `config.json`（壳只备份这一份）；新壳（bridge 0.7）把 WebDAV/COS/加密口令存入 XShell 凭据管理，页面只保留 credential id 与 shell 标记，`secrets.json` 仅在旧壳回退时保留敏感字段（壳不读、不备份、不同步、不注入）。旧的 `settings.json` 首次启动时一次性迁移，原文件归档为 `settings.migrated.json` 后移除；浏览器模式仍是原来的 IndexedDB / localStorage。
+- **远端是纯可选、默认零外发**：不配置「远端与同步」时，页面不会发出任何跨域请求；配置后也只在「测试连接 / 立即同步 / 开了自动同步且刚保存过」时才联网。远端地址与敏感字段只存本机（新壳里进壳凭据管理；可关闭保存，关掉后仅本次会话内存里有效），**不会进导出文件、索引、日志或错误信息**。
 - **端到端加密可选**：开启后远端只存密文，口令丢了远端内容无法恢复——这句提示在配置页里也有。
 - **写库顺序**：先写正文再写索引——索引坏了可以重建，正文丢了没法重建。
 - **删除是显式的**：删除有 10 秒撤销；XShell 卸载会删私有目录，壳会明确提示。
@@ -252,8 +253,7 @@ git push origin main
   域名换了不会带走本地库，搬家用「导出 → 导入」或给两边配同一个远端同步；XShell 里的应用同样按 origin 归属。
 - **无账号/云同步**：v1 不做账号体系；跨设备靠**可选的远端同步**（WebDAV / COS，自己配自己的桶或服务）。
   同步语义是「同一篇只保留一个版本」：两端都改同一篇时，你的版本保留，另一版另存成「（冲突 …）」文档——不做逐行合并。
-- **远端需要能跨域**：同步/图床是站点页面直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。
-  壳里**暂时也绕不过去**：XShell 0.3 的 `net.fetch` 只接受 `GET`/`POST`（`src/main.rs` 的 method 白名单硬编码）且响应只收文本/JSON，而同步要 `PUT`/`DELETE`、图床要传二进制。要彻底解决需要壳新增写能力（例如 `net.put`），或直接用支持 CORS 的远端（COS 就支持）。
+- **远端在浏览器里需要能跨域**：同步/图床是站点页面直接发请求，所以 WebDAV 端点必须回 `Access-Control-Allow-*`（自建 Nextcloud 可配、坚果云等多数公开 WebDAV 不行）；COS 需要配桶 CORS。新壳（bridge 0.7）可以走 `credential.request` 由壳代发 PUT/DELETE 与二进制，不再受页面 CORS 限制；主机需在壳里单独批准，首次同步/测试连接时会弹确认框。
 - **无协作**：同一浏览器多标签用 `BroadcastChannel` 提示并发，最后写入为准；不做合并。
 - **离线取决于 SW**：壳不落地资源；清掉 WebView2 分区或换设备后需要联网重新预缓存。
 - **大文件**：`fs.read` 上限 32MB，超过走 `fs.readRange` 分段；仍失败会明确提示，而不是截断。

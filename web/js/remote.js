@@ -357,14 +357,25 @@
     if (!/^[a-z0-9][a-z0-9-]*$/.test(region)) {
       return fail("ECONFIG", 'region 只能是小写字母、数字与连字符，当前是 "' + trim(cfg.region) + '"');
     }
+    var prefix = normalizeDir(cfg.prefix);
+    if (prefix && !isSafeCosKey(prefix)) {
+      return fail("ECONFIG", "prefix 只能包含 ASCII 安全字符（字母 / 数字 / . _ - ~ + /），中文目录名请先换掉");
+    }
+    if (cfg.shell) {
+      if (!trim(cfg.credentialId)) return fail("ECONFIG", "credentialId 为空：壳托管配置缺少 credential id");
+      if (!global.XMarkHost || typeof global.XMarkHost.credentialRequest !== "function") {
+        return fail("ECONFIG", "当前壳不支持 credential.request（需要 XShell bridge 0.7）");
+      }
+      if (typeof global.XMarkHost.credentialRequestReady === "function" &&
+          !global.XMarkHost.credentialRequestReady()) {
+        return fail("ECONFIG", "当前壳没有 net.fetch 权限，无法代发网络请求");
+      }
+      return { ok: true };
+    }
     if (!secretId) return fail("ECONFIG", "secretId 为空：填访问密钥里的 SecretId");
     if (!secretKey) return fail("ECONFIG", "secretKey 为空：填访问密钥里的 SecretKey");
     if (/\s/.test(secretId) || /\s/.test(secretKey)) {
       return fail("ECONFIG", "secretId / secretKey 里不能有空格或换行（从控制台复制时很容易带进来）");
-    }
-    var prefix = normalizeDir(cfg.prefix);
-    if (prefix && !isSafeCosKey(prefix)) {
-      return fail("ECONFIG", "prefix 只能包含 ASCII 安全字符（字母 / 数字 / . _ - ~ + /），中文目录名请先换掉");
     }
     return { ok: true };
   }
@@ -384,6 +395,17 @@
     var base = webdavBase(cfg);
     if (!base) return fail("ECONFIG", 'baseUrl 为空：填 host 或 host/path，例如 "dav.example.com/xnote"（不带协议）');
     if (/\s/.test(base)) return fail("ECONFIG", "baseUrl 里不能有空格或换行");
+    if (cfg.shell) {
+      if (!trim(cfg.credentialId)) return fail("ECONFIG", "credentialId 为空：壳托管配置缺少 credential id");
+      if (!global.XMarkHost || typeof global.XMarkHost.credentialRequest !== "function") {
+        return fail("ECONFIG", "当前壳不支持 credential.request（需要 XShell bridge 0.7）");
+      }
+      if (typeof global.XMarkHost.credentialRequestReady === "function" &&
+          !global.XMarkHost.credentialRequestReady()) {
+        return fail("ECONFIG", "当前壳没有 net.fetch 权限，无法代发网络请求");
+      }
+      return { ok: true };
+    }
     var user = trim(cfg.user);
     var pass = cfg.pass == null ? "" : String(cfg.pass);
     if ((user && !pass) || (!user && pass)) {
@@ -690,6 +712,9 @@
   async function presign(cfg, opts) {
     var v = validateSync(cfg);
     if (!v.ok) return v;
+    if (cfg.shell) {
+      return fail("ECONFIG", "壳托管密钥由 credential.request 代发，无法在页面本地预签名");
+    }
     var o = opts || {};
     var method = trim(o.method || "GET").toUpperCase();
     if (!method) method = "GET";
@@ -721,6 +746,131 @@
     return schemeOf(cfg) + "://" + host + "/" + encodePath(joinKey(cfg.prefix, key));
   }
 
+  /* ---------------- 壳托管密钥：credential.request ---------------- */
+
+  function shellUrl(cfg, key) {
+    if (trim(cfg.kind).toLowerCase() === "webdav") return webdavUrl(cfg, key);
+    var host = cosHost(cfg);
+    return schemeOf(cfg) + "://" + host + "/" + encodePath(joinKey(cfg.prefix, key));
+  }
+
+  function shellHeader(headers, name) {
+    if (!headers) return "";
+    var want = String(name).toLowerCase();
+    var keys = Object.keys(headers);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i].toLowerCase() === want) return String(headers[keys[i]] == null ? "" : headers[keys[i]]);
+    }
+    return "";
+  }
+
+  function shellAuth(cfg) {
+    if (trim(cfg.kind).toLowerCase() === "webdav") {
+      var user = trim(cfg.user);
+      return user
+        ? { type: "basic", user: user, password_field: "pass" }
+        : { type: "none" };
+    }
+    return {
+      type: "cos-s3",
+      access_key_field: "secretId",
+      secret_key_field: "secretKey",
+      region: trim(cfg.region)
+    };
+  }
+
+  async function shellBodyPayload(body) {
+    if (body == null) return { body: "", bodyEncoding: "utf8" };
+    if (typeof body === "string") return { body: body, bodyEncoding: "utf8" };
+    if (typeof body.arrayBuffer === "function") {
+      var ab = await body.arrayBuffer();
+      return { body: bytesToBase64(new Uint8Array(ab)), bodyEncoding: "base64" };
+    }
+    if (typeof Uint8Array !== "undefined" && body instanceof Uint8Array) {
+      return { body: bytesToBase64(body), bodyEncoding: "base64" };
+    }
+    if (body && typeof body.byteLength === "number") {
+      try {
+        return { body: bytesToBase64(new Uint8Array(body.buffer, body.byteOffset || 0, body.byteLength)), bodyEncoding: "base64" };
+      } catch (err) {
+        return { body: String(body), bodyEncoding: "utf8" };
+      }
+    }
+    return { body: String(body), bodyEncoding: "utf8" };
+  }
+
+  function shellError(err, action) {
+    var code = err && err.code ? String(err.code) : "EIO";
+    var msg = err && err.message ? String(err.message) : String(err || code);
+    if (code === "EPERM") return fail("EPERM", msg);
+    if (code === "EINVAL" || code === "EUNSUPPORTED") return fail("ECONFIG", msg);
+    if (code === "ETOOLARGE") return fail("EHTTP", msg);
+    return fail("ENET", "壳内请求失败（" + action + "）：" + msg);
+  }
+
+  async function shellRequest(cfg, method, key, body, type) {
+    var host = global.XMarkHost;
+    if (!host || typeof host.credentialRequest !== "function") {
+      return fail("ECONFIG", "当前壳不支持 credential.request（需要 XShell bridge 0.7）");
+    }
+    var kind = trim(cfg.kind).toLowerCase();
+    var url = shellUrl(cfg, key);
+    var headers = {};
+    if (method === "PUT" && trim(type)) headers["Content-Type"] = trim(type);
+    var auth = shellAuth(cfg);
+    var action = method;
+
+    try {
+      var u = new URL(url);
+      var scheme = u.protocol.replace(/:$/, "");
+      var port = u.port ? Number(u.port) : (scheme === "http" ? 80 : 443);
+      await host.ensureNetHost(u.hostname, port, scheme);
+    } catch (err) {
+      return shellError(err, action);
+    }
+
+    var payload = method === "PUT" ? await shellBodyPayload(body) : { body: "", bodyEncoding: "utf8" };
+    var args = {
+      id: cfg.credentialId,
+      method: method,
+      url: url,
+      headers: headers,
+      auth: auth
+    };
+    if (method === "PUT") {
+      args.body = payload.body;
+      args.bodyEncoding = payload.bodyEncoding;
+    }
+
+    var out;
+    try {
+      out = await host.credentialRequest(args);
+    } catch (err) {
+      return shellError(err, action);
+    }
+    var text = textOf(out && out.body ? base64ToBytes(out.body) : new Uint8Array(0));
+    var fake = {
+      status: out && typeof out.status === "number" ? out.status : 0,
+      ok: !!(out && out.status >= 200 && out.status < 300),
+      headers: {
+        get: function (name) { return shellHeader(out && out.headers, name); }
+      },
+      text: function () { return Promise.resolve(text); }
+    };
+    if (method === "DELETE" && fake.status === 404) return { ok: true, missing: true };
+    if (!fake.ok) return httpFail(fake, kind, action);
+    if (method === "GET") return { ok: true, text: text, etag: fake.headers.get("etag") };
+    if (method === "PUT") {
+      return {
+        ok: true,
+        bytes: byteLengthOf(body),
+        etag: fake.headers.get("etag"),
+        url: String(url).split("?")[0]
+      };
+    }
+    return { ok: true };
+  }
+
   /* ---------------- 三个动作：PUT / GET / DELETE ---------------- */
 
   async function put(cfg, key, body, type) {
@@ -728,6 +878,7 @@
     if (!v.ok) return v;
     var kErr = checkKey(cfg, key);
     if (kErr) return kErr;
+    if (cfg.shell) return shellRequest(cfg, "PUT", key, body, type);
     var fetchFn = fetchImpl();
     if (!fetchFn) return fail("ECONFIG", "当前环境没有 fetch，发不出请求（Node 需要 18+，浏览器需要较新版本）");
 
@@ -756,6 +907,7 @@
     if (!v.ok) return v;
     var kErr = checkKey(cfg, key);
     if (kErr) return kErr;
+    if (cfg.shell) return shellRequest(cfg, "GET", key);
     var fetchFn = fetchImpl();
     if (!fetchFn) return fail("ECONFIG", "当前环境没有 fetch，发不出请求（Node 需要 18+，浏览器需要较新版本）");
 
@@ -784,6 +936,7 @@
     if (!v.ok) return v;
     var kErr = checkKey(cfg, key);
     if (kErr) return kErr;
+    if (cfg.shell) return shellRequest(cfg, "DELETE", key);
     var fetchFn = fetchImpl();
     if (!fetchFn) return fail("ECONFIG", "当前环境没有 fetch，发不出请求（Node 需要 18+，浏览器需要较新版本）");
 

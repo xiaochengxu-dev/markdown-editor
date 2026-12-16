@@ -268,6 +268,75 @@ async function caseShellEncryption() {
   }
 }
 
+async function caseShellRemote() {
+  console.log("\n[F] 壳托管 WebDAV 密钥：页面不读密钥，credential.request 代发");
+  const calls = [];
+  const hostChecks = [];
+  global.XMarkHost = {
+    credentialRequestReady: () => true,
+    ensureNetHost: async (host, port, scheme) => {
+      hostChecks.push([host, port, scheme]);
+      return true;
+    },
+    credentialRequest: async (args) => {
+      calls.push(args);
+      const init = { method: args.method, headers: args.headers || {} };
+      if (args.method === "PUT") {
+        init.body = args.bodyEncoding === "base64" ? Buffer.from(args.body, "base64") : args.body;
+      }
+      const res = await fetch(args.url, init);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const headers = {};
+      res.headers.forEach((value, key) => { headers[key] = value; });
+      return { status: res.status, headers: headers, body: bytes.toString("base64") };
+    }
+  };
+  try {
+    const cfg = {
+      kind: "webdav", scheme: "http", baseUrl: HOST, user: "demo", root: "t6",
+      shell: true, credentialId: "xnote-webdav"
+    };
+    const t = await remote.test(cfg);
+    check("壳托管 test() 通过", t.ok === true, JSON.stringify(t));
+    check("请求里带 credential id", calls.length >= 3 && calls.every((c) => c.id === "xnote-webdav"));
+    check("WebDAV 使用 basic 认证描述", calls.every((c) => c.auth && c.auth.type === "basic" && c.auth.user === "demo" && c.auth.password_field === "pass"));
+    check("ensureNetHost 被调用", hostChecks.length > 0 && hostChecks[0][0] === "127.0.0.1");
+    check("页面请求不包含密钥值", calls.every((c) => !Object.prototype.hasOwnProperty.call(c, "pass")));
+  } finally {
+    delete global.XMarkHost;
+  }
+}
+
+async function caseShellCos() {
+  console.log("\n[G] 壳托管 COS 密钥：URL 与 cos-s3 认证描述");
+  const calls = [];
+  global.XMarkHost = {
+    credentialRequestReady: () => true,
+    ensureNetHost: async () => true,
+    credentialRequest: async (args) => {
+      calls.push(args);
+      return { status: 200, headers: {}, body: "" };
+    }
+  };
+  try {
+    const cfg = {
+      kind: "cos", bucket: "b-1", region: "ap-guangzhou", prefix: "xnote",
+      shell: true, credentialId: "xnote-cos"
+    };
+    const res = await remote.put(cfg, "docs/a.md", "hello", "text/markdown; charset=utf-8");
+    check("COS 壳托管 PUT 成功", res.ok === true, JSON.stringify(res));
+    check("请求带 credential id", calls.length === 1 && calls[0].id === "xnote-cos");
+    eq("COS URL", calls[0].url, "https://b-1.cos.ap-guangzhou.myqcloud.com/xnote/docs/a.md");
+    eq("Content-Type 透传", calls[0].headers["Content-Type"], "text/markdown; charset=utf-8");
+    eq("cos-s3 认证类型", calls[0].auth.type, "cos-s3");
+    eq("cos-s3 字段名", [calls[0].auth.access_key_field, calls[0].auth.secret_key_field], ["secretId", "secretKey"]);
+    eq("cos-s3 region", calls[0].auth.region, "ap-guangzhou");
+    eq("请求体传递", [calls[0].body, calls[0].bodyEncoding], ["hello", "utf8"]);
+  } finally {
+    delete global.XMarkHost;
+  }
+}
+
 /* ---------------- 运行 ---------------- */
 
 const servers = [];
@@ -283,6 +352,8 @@ try {
     await caseSyncTwoDevices();
     await caseEncryption();
     await caseShellEncryption();
+    await caseShellRemote();
+    await caseShellCos();
   } else {
     failed += 1;
     failures.push("mock WebDAV 没起来");

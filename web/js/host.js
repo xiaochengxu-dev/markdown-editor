@@ -30,9 +30,12 @@
     { name: "win.chrome", label: "无边框窗口控制", since: "0.2" },
     { name: "credential.save", label: "壳密钥（保存）", since: "0.7" },
     { name: "credential.list", label: "壳密钥（列表）", since: "0.7" },
+    { name: "credential.patch", label: "壳密钥（更新单字段）", since: "0.7" },
     { name: "credential.delete", label: "壳密钥（删除）", since: "0.7" },
     { name: "credential.encrypt", label: "壳内加密", since: "0.7" },
     { name: "credential.decrypt", label: "壳内解密", since: "0.7" },
+    { name: "credential.request", label: "壳内代发网络请求", since: "0.7" },
+    { name: "net.fetch", label: "网络请求（权限）", since: "0.3", perm: true },
     // clipboard / notify 是**权限**不是能力：壳的 sys.info.caps 里没有它们，
     // 能不能用只看 granted_perms。用 perm: true 标出来，避免 has() 永远 false 造成误判。
     { name: "clipboard", label: "剪贴板（权限）", since: "0.1", perm: true },
@@ -185,6 +188,12 @@
     });
   }
 
+  function credentialPatch(id, fields) {
+    return call("credential.patch", { id: id, fields: fields || {} }).then(function (res) {
+      return res && res.credential ? res.credential : res;
+    });
+  }
+
   function credentialDelete(id) {
     return call("credential.delete", { id: id });
   }
@@ -211,6 +220,38 @@
 
   function credentialReady() {
     return has("credential.save") && has("credential.encrypt") && has("credential.decrypt");
+  }
+
+  function credentialRequest(args) {
+    return call("credential.request", args || {});
+  }
+
+  var netHostCache = Object.create(null);
+
+  function ensureNetHost(host, port, scheme) {
+    var s = String(scheme || "https").toLowerCase();
+    var p = port || (s === "http" ? 80 : 443);
+    var key = s + "://" + String(host || "").toLowerCase() + ":" + p;
+    if (netHostCache[key]) return Promise.resolve(true);
+    if (!has("net.hosts.request")) {
+      return Promise.reject(unsupported("当前宿主不支持主机授权（需要 XShell v0.3）"));
+    }
+    if (!hasPerm("net.fetch")) {
+      return Promise.reject(unsupported("缺少 net.fetch 权限，无法访问网络"));
+    }
+    return call("net.hosts.request", { host: host, port: p, scheme: s }).then(function (res) {
+      if (res && res.approved) {
+        netHostCache[key] = true;
+        return true;
+      }
+      throw makeError("EPERM", "用户拒绝访问该主机");
+    });
+  }
+
+  function credentialRequestReady() {
+    return has("credential.save") &&
+      has("credential.request") &&
+      hasPerm("net.fetch");
   }
 
   /* ---------------- 外部目录（只读导入） ---------------- */
@@ -429,10 +470,14 @@
     // 页面密钥（值在壳的 Windows 密钥管理器）
     credentialSave: credentialSave,
     credentialList: credentialList,
+    credentialPatch: credentialPatch,
     credentialDelete: credentialDelete,
+    credentialRequest: credentialRequest,
     credentialEncrypt: credentialEncrypt,
     credentialDecrypt: credentialDecrypt,
     credentialReady: credentialReady,
+    credentialRequestReady: credentialRequestReady,
+    ensureNetHost: ensureNetHost,
     // 外部目录（只读）
     pickDir: pickDir,
     listDir: listDir,

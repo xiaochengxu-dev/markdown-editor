@@ -37,6 +37,6 @@
   ],
   "x_shell": {
     "min_shell_version": "0.2",
-    "permissions": ["fs.dir.external", "window.frameless", "clipboard", "notify"]
+    "permissions": ["fs.dir.external", "window.frameless", "clipboard", "notify", "net.fetch"]
   }
 }

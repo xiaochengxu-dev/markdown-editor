@@ -1556,6 +1556,8 @@
   var lastSyncAt = 0;
   var HTTP_SCHEME = "http";
   var ENC_CREDENTIAL_ID = "xnote-enc";
+  var WEBDAV_CREDENTIAL_ID = "xnote-webdav";
+  var COS_CREDENTIAL_ID = "xnote-cos";
   /** 「不保存到本机」时，密钥只活在这个对象里：调用方通过 remoteCfg() 与磁盘上的设置合并使用。 */
   var volatileRemote = { davPass: "", cosId: "", cosKey: "", encPass: "" };
   var SECRET_FIELDS = { setDavPass: "davPass", setCosId: "cosId", setCosKey: "cosKey", setEncPass: "encPass" };
@@ -1565,6 +1567,17 @@
     var r = (state.settings && state.settings.remote) || {};
     if (r.kind === "webdav") {
       if (!r.webdav || !r.webdav.baseUrl) return null;
+      if (r.webdav.shell) {
+        return {
+          kind: "webdav",
+          scheme: r.webdav.scheme === HTTP_SCHEME ? HTTP_SCHEME : "https",
+          baseUrl: r.webdav.baseUrl,
+          user: r.webdav.user,
+          root: r.webdav.root || "xnote",
+          shell: true,
+          credentialId: "xnote-webdav"
+        };
+      }
       return {
         kind: "webdav",
         scheme: r.webdav.scheme === HTTP_SCHEME ? HTTP_SCHEME : "https",
@@ -1576,6 +1589,19 @@
     }
     if (r.kind === "cos") {
       var c = r.cos || {};
+      if (c.shell) {
+        if (!c.bucket || !c.region) return null;
+        return {
+          kind: "cos",
+          scheme: "https",
+          bucket: c.bucket,
+          region: c.region,
+          prefix: c.prefix || "xnote",
+          domain: c.domain || "",
+          shell: true,
+          credentialId: "xnote-cos"
+        };
+      }
       var cosId = c.secretId || volatileRemote.cosId;
       var cosKey = c.secretKey || volatileRemote.cosKey;
       if (!c.bucket || !c.region || !cosId || !cosKey) return null;
@@ -1892,8 +1918,8 @@
 
   var EMPTY_REMOTE = {
     kind: "none",
-    webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
-    cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
+    webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote", shell: false },
+    cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "", shell: false },
     enc: { enabled: false, passphrase: "", shell: false },
     remember: true,
     autoSync: false
@@ -1951,7 +1977,12 @@
               "</select>",
             "</div>",
             remoteField("setDavUser", "用户名", w.user),
-            remoteField("setDavPass", "密钥", w.pass, { type: "password", hint: "只存在本机；不会写进导出文件与日志。" }),
+            remoteField("setDavPass", "密钥", w.shell ? "" : w.pass, {
+              type: "password",
+              hint: w.shell
+                ? "已由壳密钥管理；输入新密钥会更新到壳密钥。"
+                : "只存在本机；不会写进导出文件与日志。"
+            }),
           "</div>",
         "</div>",
         '<div class="app-remote-panel" data-remote-panel="cos"' + (kind === "cos" ? "" : " hidden") + ">",
@@ -1961,8 +1992,17 @@
             remoteField("setCosPrefix", "同步目录", c.prefix, { hint: "同步的 index.json 与 docs/ 放在这个前缀下。" }),
             remoteField("setCosImagePrefix", "图床目录", c.imagePrefix, { hint: "粘贴的图片会传到这里，正文写外链。" }),
             remoteField("setCosDomain", "访问域名", c.domain, { hint: "可选：已备案并绑定到桶的自定义域名；留空用默认域名。" }),
-            remoteField("setCosId", "SecretId", c.secretId, { hint: "建议单独建一个 CAM 子用户，只给目标前缀的上传权限。" }),
-            remoteField("setCosKey", "SecretKey", c.secretKey, { type: "password", hint: "只存在本机；不会写进导出文件与日志。" }),
+            remoteField("setCosId", "SecretId", c.shell ? "" : c.secretId, {
+              hint: c.shell
+                ? "已由壳密钥管理；输入新值会更新到壳密钥。"
+                : "建议单独建一个 CAM 子用户，只给目标前缀的上传权限。"
+            }),
+            remoteField("setCosKey", "SecretKey", c.shell ? "" : c.secretKey, {
+              type: "password",
+              hint: c.shell
+                ? "已由壳密钥管理；输入新密钥会更新到壳密钥。"
+                : "只存在本机；不会写进导出文件与日志。"
+            }),
           "</div>",
         "</div>",
         '<div class="app-settings-grid">',
@@ -2009,6 +2049,25 @@
       }
       return global.XMarkStore.saveSettings({ remote: next }).then(function (nextSettings) {
         state.settings = nextSettings;
+        var r = (nextSettings && nextSettings.remote) || {};
+        if (r.webdav && r.webdav.shell) {
+          volatileRemote.davPass = "";
+          var davPassEl = body.querySelector("#setDavPass");
+          if (davPassEl) davPassEl.value = "";
+        }
+        if (r.cos && r.cos.shell) {
+          volatileRemote.cosId = "";
+          volatileRemote.cosKey = "";
+          var cosIdEl = body.querySelector("#setCosId");
+          var cosKeyEl = body.querySelector("#setCosKey");
+          if (cosIdEl) cosIdEl.value = "";
+          if (cosKeyEl) cosKeyEl.value = "";
+        }
+        if (r.enc && r.enc.shell) {
+          volatileRemote.encPass = "";
+          var encPassEl = body.querySelector("#setEncPass");
+          if (encPassEl) encPassEl.value = "";
+        }
         paintSyncState(remoteCfg() ? "idle" : "off", remoteCfg() ? "同步" : "未配置同步");
       }).catch(function (err) {
         global.XUI.ui.toast("保存远端配置失败：" + (err.message || err), { type: "error" });
@@ -2119,9 +2178,17 @@
           return;
         }
         // 关闭保存：把已经落盘的密钥清掉，只在本次会话内存里留一份
-        volatileRemote.davPass = state.settings.remote.webdav.pass || volatileRemote.davPass;
-        volatileRemote.cosId = state.settings.remote.cos.secretId || volatileRemote.cosId;
-        volatileRemote.cosKey = state.settings.remote.cos.secretKey || volatileRemote.cosKey;
+        var shellDav = !!(state.settings.remote.webdav && state.settings.remote.webdav.shell);
+        var shellCos = !!(state.settings.remote.cos && state.settings.remote.cos.shell);
+        if (!shellDav) volatileRemote.davPass = state.settings.remote.webdav.pass || volatileRemote.davPass;
+        else volatileRemote.davPass = "";
+        if (!shellCos) {
+          volatileRemote.cosId = state.settings.remote.cos.secretId || volatileRemote.cosId;
+          volatileRemote.cosKey = state.settings.remote.cos.secretKey || volatileRemote.cosKey;
+        } else {
+          volatileRemote.cosId = "";
+          volatileRemote.cosKey = "";
+        }
         var shellEnc = !!(state.settings.remote.enc && state.settings.remote.enc.shell);
         if (!shellEnc) {
           volatileRemote.encPass = state.settings.remote.enc.passphrase || volatileRemote.encPass;
@@ -2129,23 +2196,28 @@
           volatileRemote.encPass = "";
         }
         var clearShell = Promise.resolve();
-        if (shellEnc && global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function") {
-          clearShell = global.XMarkHost.credentialDelete(ENC_CREDENTIAL_ID);
+        function deleteShell(id) {
+          if (global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function") {
+            clearShell = clearShell.then(function () { return global.XMarkHost.credentialDelete(id); });
+          }
         }
+        if (shellEnc) deleteShell(ENC_CREDENTIAL_ID);
+        if (shellDav) deleteShell(WEBDAV_CREDENTIAL_ID);
+        if (shellCos) deleteShell(COS_CREDENTIAL_ID);
         clearShell.then(function () {
           return global.XMarkStore.saveSettings({
             remote: {
               remember: false,
-              webdav: { pass: "" },
-              cos: { secretId: "", secretKey: "" },
+              webdav: { pass: "", shell: false },
+              cos: { secretId: "", secretKey: "", shell: false },
               enc: { passphrase: "", shell: false }
             }
           });
         }).then(function (next) {
           state.settings = next;
           global.XUI.ui.toast(
-            shellEnc
-              ? "已关闭保存：壳里的加密口令已删除，需要重新填写"
+            (shellEnc || shellDav || shellCos)
+              ? "已关闭保存：壳里的密钥已删除，需要重新填写"
               : "已关闭保存：密钥只在本次会话内存里，重启后需重新填写",
             { type: "info", duration: 9000 }
           );
@@ -2203,13 +2275,26 @@
           var empty = JSON.parse(JSON.stringify(EMPTY_REMOTE));
           var shellEnc = !!(state.settings && state.settings.remote &&
             state.settings.remote.enc && state.settings.remote.enc.shell);
-          var clearShell = shellEnc && global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function"
-            ? global.XMarkHost.credentialDelete(ENC_CREDENTIAL_ID)
-            : Promise.resolve();
+          var shellDav = !!(state.settings && state.settings.remote &&
+            state.settings.remote.webdav && state.settings.remote.webdav.shell);
+          var shellCos = !!(state.settings && state.settings.remote &&
+            state.settings.remote.cos && state.settings.remote.cos.shell);
+          var clearShell = Promise.resolve();
+          function deleteShell(id) {
+            if (global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function") {
+              clearShell = clearShell.then(function () { return global.XMarkHost.credentialDelete(id); });
+            }
+          }
+          if (shellEnc) deleteShell(ENC_CREDENTIAL_ID);
+          if (shellDav) deleteShell(WEBDAV_CREDENTIAL_ID);
+          if (shellCos) deleteShell(COS_CREDENTIAL_ID);
           clearShell.then(function () {
             return global.XMarkStore.saveSettings({ remote: empty });
           }).then(function (next) {
             state.settings = next;
+            volatileRemote.davPass = "";
+            volatileRemote.cosId = "";
+            volatileRemote.cosKey = "";
             volatileRemote.encPass = "";
             if (kindEl) kindEl.value = "none";
             togglePanels("none");

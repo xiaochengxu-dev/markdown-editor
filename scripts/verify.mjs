@@ -29,7 +29,7 @@ const WEB = join(REPO, "web");
 const DOC_PERMS = join(REPO, "docs", "XShell接入.md");
 
 /** manifest 里允许声明的 x_shell 权限：与 docs/XShell接入.md、README「装进 XShell」逐字一致。 */
-const EXPECTED_PERMS = ["clipboard", "fs.dir.external", "notify", "window.frameless"];
+const EXPECTED_PERMS = ["clipboard", "fs.dir.external", "notify", "window.frameless", "net.fetch"];
 
 /** 站点必需文件。少一个页面就少一条能力，所以宁可发布失败也不静默。 */
 const REQUIRED = [
