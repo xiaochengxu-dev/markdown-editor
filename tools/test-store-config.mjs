@@ -49,8 +49,9 @@ function memoryStorage(seed) {
   };
 }
 
-async function boot(files, prefs) {
+async function boot(files, prefs, options) {
   const calls = [];
+  const credentials = {};
   const host = {
     ready: Promise.resolve(),
     state: { kind: "xshell", own: { grant_id: "g-own" } },
@@ -83,6 +84,15 @@ async function boot(files, prefs) {
     },
     fsMkdir: async () => ({ ok: true })
   };
+  if (options && options.credential) {
+    host.credentialSave = async (id, fields, label) => {
+      credentials[id] = { id: id, fields: JSON.parse(JSON.stringify(fields || {})), label: label || "" };
+      calls.push("credential.save:" + id);
+      return { credential: { id: id, kind: "note", label: label || "", fields: Object.keys(fields || {}) } };
+    };
+    host.credentialEncrypt = async () => "XNOTE-ENC1\niv\ncipher";
+    host.credentialDecrypt = async () => "plain";
+  }
   const localStorage = memoryStorage(prefs ? { "xui.prefs.v1": JSON.stringify(prefs) } : {});
   const fakeWindow = {
     console,
@@ -95,7 +105,7 @@ async function boot(files, prefs) {
   };
   new Function("window", STORE_SRC)(fakeWindow);
   await fakeWindow.XMarkStore.ready;
-  return { store: fakeWindow.XMarkStore, files, calls, localStorage };
+  return { store: fakeWindow.XMarkStore, files, calls, localStorage, credentials };
 }
 
 function parse(files, name) {
@@ -396,6 +406,41 @@ console.log("\n[7] config.json 已存在时仍合并旧 settings.json 的缺项�
   eq("旧未知顶层字段补进 app", config.app.futureTop, { a: 1 });
   eq("旧凭据可从 settings 合成", store.settings.remote.webdav.pass, "dav-pass");
   check("旧 settings.json 已归档", !("settings.json" in out) && "settings.migrated.json" in out);
+}
+
+console.log("\n[8] 加密口令迁入壳凭据，secrets.json 不再保留");
+
+{
+  const files = {
+    "config.json": JSON.stringify({
+      schemaVersion: 1,
+      theme: { mode: "dark", skin: "amber", customAccent: null, density: "default", motion: "full" },
+      app: {
+        editor: { mode: "ir", fontSize: 16, lineWidth: 780, typewriter: false, autosaveMs: 800 },
+        remote: {
+          kind: "cos",
+          cos: { bucket: "b-1", region: "ap-guangzhou", prefix: "xnote" },
+          enc: { enabled: true, passphrase: "" },
+          remember: true
+        }
+      }
+    }),
+    "secrets.json": JSON.stringify({
+      schemaVersion: 1,
+      enc: { passphrase: "phrase-value" },
+      cos: { secretId: "sid-value", secretKey: "skey-value" }
+    })
+  };
+  const { store, files: out, credentials } = await boot(files, null, { credential: true });
+  const config = parse(out, "config.json");
+  const secrets = parse(out, "secrets.json");
+  eq("口令进入壳凭据", credentials["xnote-enc"].fields.passphrase, "phrase-value");
+  eq("config 标记 shell 托管", config.app.remote.enc.shell, true);
+  eq("secrets 不再有口令", secrets.enc && secrets.enc.passphrase, undefined);
+  eq("运行期 settings 不拿口令", store.settings.remote.enc.passphrase, "");
+  eq("运行期 settings 知道 shell 托管", store.settings.remote.enc.shell, true);
+  eq("其它远端凭据仍在 secrets", secrets.cos.secretKey, "skey-value");
+  check("config 中不出现口令明文", noSecretValues(JSON.stringify(config), ["phrase-value"]));
 }
 
 console.log("");

@@ -147,7 +147,7 @@
         kind: "none",
         webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
         cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
-        enc: { enabled: false, passphrase: "" },
+        enc: { enabled: false, passphrase: "", shell: false },
         /** 「保存到本机」：关掉时只在本会话内存里用，重启就没了。 */
         remember: true,
         /** 自动同步：默认关。开了才允许后台请求。 */
@@ -197,6 +197,7 @@
       if (r.enc && typeof r.enc === "object") {
         out.remote.enc.enabled = !!r.enc.enabled;
         out.remote.enc.passphrase = String(r.enc.passphrase == null ? "" : r.enc.passphrase);
+        out.remote.enc.shell = !!r.enc.shell;
       }
       out.remote.remember = r.remember !== false;
       out.remote.autoSync = !!r.autoSync;
@@ -221,6 +222,7 @@
   var LEGACY_ARCHIVE_FILE = "settings.migrated.json";
   var CONFIG_SCHEMA_VERSION = 1;
   var XUI_PREFS_KEY = "xui.prefs.v1";
+  var ENC_CREDENTIAL_ID = "xnote-enc";
 
   var THEME_MODES = ["dark", "light", "system"];
   var THEME_SKINS = ["amber", "jade", "azure", "violet", "crimson", "slate", "custom"];
@@ -235,6 +237,18 @@
 
   function isPlainObject(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function shellCredentialReady() {
+    var host = global.XMarkHost;
+    return !!(host &&
+      typeof host.credentialSave === "function" &&
+      typeof host.credentialEncrypt === "function" &&
+      typeof host.credentialDecrypt === "function" &&
+      typeof host.has === "function" &&
+      host.has("credential.save") &&
+      host.has("credential.encrypt") &&
+      host.has("credential.decrypt"));
   }
 
   function cloneJson(value) {
@@ -679,7 +693,7 @@
         var beforeSecrets = JSON.stringify(secrets);
         config.app = mergeLegacyApp(config.app, parts.app);
         secrets = mergeSecretsFillMissing(secrets, parts.secret);
-        // 即使 config.json 已存在，旧文件里的缺项（尤其本地凭据）也要补进新文件；
+        // 即使 config.json 已存在，旧文件里的缺项（尤其本地密钥）也要补进新文件；
         // 两个合并函数都只补缺口，不覆盖 config/secrets 已有的值。
         if (JSON.stringify(config.app) !== beforeApp) writeConfig = true;
         if (JSON.stringify(secrets) !== beforeSecrets) writeSecrets = true;
@@ -697,6 +711,34 @@
         secrets = mergeSecretsFillMissing(secrets, remoteSplit.secret);
         if (hasAnySecret(remoteSplit.secret) && JSON.stringify(secrets) !== beforeSecrets) writeSecrets = true;
         writeConfig = true;
+      }
+    }
+
+    // 端到端加密口令迁到壳密钥管理：先从 secrets.json 搬走，页面只保留 shell 标记。
+    // 只在桥支持且用户选择「保存到本机」时迁移；失败就原样留在 secrets.json，不丢口令。
+    if (shellCredentialReady() &&
+        isPlainObject(config.app) &&
+        isPlainObject(secrets.enc) &&
+        typeof secrets.enc.passphrase === "string" &&
+        secrets.enc.passphrase.length > 0) {
+      if (!isPlainObject(config.app.remote)) config.app.remote = {};
+      var canRemember = config.app.remote.remember !== false;
+      if (canRemember) {
+        try {
+          await global.XMarkHost.credentialSave(
+            ENC_CREDENTIAL_ID,
+            { passphrase: secrets.enc.passphrase },
+            "墨匣加密口令"
+          );
+          delete secrets.enc.passphrase;
+          if (!Object.keys(secrets.enc).length) delete secrets.enc;
+          if (!isPlainObject(config.app.remote.enc)) config.app.remote.enc = {};
+          config.app.remote.enc.shell = true;
+          writeConfig = true;
+          writeSecrets = true;
+        } catch (err) {
+          global.console.warn("[store] 加密口令迁入壳密钥失败，保留 secrets.json：", err);
+        }
       }
     }
 
@@ -762,6 +804,14 @@
       app.remote = mergeRemoteFields(existingPlainRemote, nextSplit.plain);
       // 设置里的敏感值覆盖旧 secrets（空字符串也算显式清空）。
       secrets = mergeSecretGroups(secrets, nextSplit.secret);
+    }
+    // 壳托管口令时，secrets.json 不再保留口令；壳里的密钥由 credential API 更新/删除。
+    var shellEnc = isPlainObject(app.remote) &&
+      isPlainObject(app.remote.enc) &&
+      app.remote.enc.shell === true;
+    if (shellEnc && isPlainObject(secrets.enc)) {
+      delete secrets.enc.passphrase;
+      if (!Object.keys(secrets.enc).length) delete secrets.enc;
     }
     // 其它 app 字段原样保留（未知的新版本字段不能因一次保存丢失）。
     if (secrets.schemaVersion == null) secrets.schemaVersion = CONFIG_SCHEMA_VERSION;

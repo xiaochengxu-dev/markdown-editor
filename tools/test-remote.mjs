@@ -231,6 +231,43 @@ async function caseEncryption() {
   eq("错误口令不破坏本地文档", d3.docs.map.get("keep").content, "本地内容");
 }
 
+async function caseShellEncryption() {
+  console.log("\n[E] 壳托管口令：页面只传 credential id，不读口令");
+  const cfg = davCfg("t5");
+  const seen = [];
+  global.XMarkHost = {
+    credentialEncrypt: async (id, field, salt, text) => {
+      seen.push(["enc", id, field, salt]);
+      return "XNOTE-ENC1\niv\n" + Buffer.from(String(text), "utf8").toString("base64");
+    },
+    credentialDecrypt: async (id, field, salt, payload) => {
+      seen.push(["dec", id, field, salt]);
+      return Buffer.from(String(payload).split("\n")[2], "base64").toString("utf8");
+    }
+  };
+  try {
+    const enc = { enabled: true, shell: true, credentialId: "xnote-enc" };
+    const d1 = makeDevice(
+      makeDocs({ s: { title: "壳", content: "壳托管口令的正文" } }),
+      Object.assign({}, cfg, { enc: enc })
+    );
+    let r = await d1.engine.run();
+    check("壳托管口令加密推送成功", r.ok === true, JSON.stringify(r));
+    const raw = await remote.get(cfg, "docs/s.md");
+    check("远端是密文载荷", raw.ok && raw.text.indexOf("XNOTE-ENC1\n") === 0);
+    check("远端不含明文", raw.ok && raw.text.indexOf("壳托管口令的正文") < 0);
+
+    const d2 = makeDevice(makeDocs({}), Object.assign({}, cfg, { enc: enc }));
+    r = await d2.engine.run();
+    eq("另一端拉取成功", r.pulled, 1);
+    eq("另一端还原明文", d2.docs.map.get("s").content, "壳托管口令的正文");
+    check("壳能力按 credential id 被调用", seen.some((x) => x[1] === "xnote-enc"));
+    check("配置里没有口令值", !Object.prototype.hasOwnProperty.call(enc, "passphrase"));
+  } finally {
+    delete global.XMarkHost;
+  }
+}
+
 /* ---------------- 运行 ---------------- */
 
 const servers = [];
@@ -245,6 +282,7 @@ try {
     await caseWebdavAuth();
     await caseSyncTwoDevices();
     await caseEncryption();
+    await caseShellEncryption();
   } else {
     failed += 1;
     failures.push("mock WebDAV 没起来");

@@ -78,6 +78,8 @@
 | `fs.dir.pick` | 选一个本地文件夹，递归扫描 `.md` **只读导入** | `fs.dir.external` | 未获批 `EPERM`；浏览器下降级 File System Access / `input webkitdirectory` |
 | `fs.readRange` | 超过 `fs.read` 上限的大文件分段读（4MB/次） | `fs.own` | 一律先 `read`，`ETOOLARGE` 才切 `readRange`；两者都失败则提示「文件过大」 |
 | `win.chrome` | 无边框标题栏：`start_drag` / `minimize` / `toggle_maximize` / `close` / `state`（只读查最大化）（另有 `start_resize`） | `window.frameless` | 隐藏自绘窗口按钮，保留系统标题栏；`toggle_maximize` / `state` 返回 `{ ok, maximized }`，状态变化时壳推 `win.state { maximized }`（壳 0.5.7+），旧壳静默保持静态图标 |
+| `credential.save/list/delete`（bridge 0.7+） | 把端到端加密口令存入壳的 Windows 密钥管理器；页面只保留 credential id | 会话内（基线） | 旧壳没有该能力时继续走 `secrets.json` + WebCrypto，不丢口令 |
+| `credential.encrypt/decrypt`（bridge 0.7+） | 壳用托管口令做 PBKDF2 + AES-GCM；页面传 credential id / salt / 密文 | 会话内（基线） | 旧壳没有该能力时用 WebCrypto 派生密钥；有壳托管标记但能力缺失时同步报错，不把口令降级写回页面 |
 | `clipboard`（权限） | 壳放行 `navigator.clipboard` 写剪贴板 | `clipboard` | 退回 `document.execCommand("copy")`；再失败给「手动复制」提示 |
 | `notify`（权限） | 系统通知（导入完成 / 导出完成） | `notify` | 只有 Toast；不申请浏览器通知权限也能用 |
 
@@ -101,7 +103,7 @@
 ├── library.json                         # 文档索引（DocMeta[]，不含正文）
 ├── config.json                          # XShell 固定配置：schemaVersion/theme/plugins/app（非敏感设置）
 ├── config.json.bak                      # 上一份可解析 config.json 的备份（每次覆盖前刷新）
-├── secrets.json                         # 页面级敏感字段（WebDAV 口令/COS SecretId·SecretKey/加密口令）
+├── secrets.json                         # 页面级敏感字段（WebDAV 口令/COS SecretId·SecretKey/旧版加密口令）
 ├── docs/
 │   ├── d-<时间戳36><随机>.md            # 纯 Markdown 正文，可直接被别的编辑器打开
 │   └── ...
@@ -115,7 +117,7 @@
 | `library.json` | `{ version: 1, docs: DocMeta[], lastOpenId }`；`DocMeta` 只有 id/title/时间戳/pinned/words | 新建、重命名、删除、置顶、每次保存后（在正文之后写） |
 | `docs/<id>.md` | 纯 Markdown，UTF-8，无 BOM | 输入停止 800ms 的自动保存、`Ctrl+S`、失焦、`visibilitychange`、关窗前 |
 | `config.json` | `{ schemaVersion: 1, theme, plugins, app }`；`app` 放 `editor` / `ui` / 非敏感 `remote`，`theme` 对齐 XUI 四轴；未知字段原样保留 | 设置项或主题变化时 |
-| `secrets.json` | 页面级敏感字段：`webdav.pass`、`cos.secretId` / `cos.secretKey`、`enc.passphrase`（含未知敏感字段）；**不进 config、壳不读、不备份、不同步、不注入** | 敏感字段变化时 |
+| `secrets.json` | 页面级敏感字段：`webdav.pass`、`cos.secretId` / `cos.secretKey`；`enc.passphrase` 只在新壳之前/降级时保留（含未知敏感字段）；**不进 config、壳不读、不备份、不同步、不注入** | 敏感字段变化时 |
 | `config.json.bak` | 上一次可解析的 config.json；写入前刷新，损坏时用于恢复 | 覆盖 config.json 前 |
 | `settings.migrated.json` | 旧 `settings.json` 的一次性迁移归档（存在过旧文件时才会出现） | 迁移完成后 |
 | `exports/<name>` | 导出副本 | 每次导出（成功后再写，失败不影响下载） |
@@ -144,6 +146,11 @@
 - **原子性限制**：XShell 桥（0.2）没有 `fs.rename`，无法做「临时文件 + rename」。当前实现按
   `secrets.json` → `config.json` 顺序写，失败时尽力回滚并保留 `config.json.bak`；这是尽力而为，
   不是强原子保证。
+- **加密口令迁壳（bridge 0.7）**：壳提供 `credential.encrypt/decrypt` 时，旧 `secrets.enc.passphrase`
+  在首次读盘时迁到壳凭据（credential id `xnote-enc`），`config.app.remote.enc.shell` 置 true，
+  页面只保留标签；加载/保存时 `secrets.json` 不再写口令。口令缺失时保留 `secrets.json` 原样并在
+  控制台告警，不丢数据。旧壳（无 `credential.*`）继续走原口令+WebCrypto 路径。页面输入新口令时
+  先存壳再改设置；关闭「保存到本机」/清空远端会删除壳里的该口令，需要重新输入。
 - 主题映射限制：config 的 `motion` 允许 `none`，而本轮不改的 XUI 引擎只认 `full` / `subtle` / `reduced`，
   启动时 `none` 按 `reduced` 应用；若此后改了别的主题轴再写回，`motion` 会落成 `reduced`。
 - 因为 `config.theme.motion` 被当作 XShell 模式的显式偏好，XUI 不再用系统 `prefers-reduced-motion`

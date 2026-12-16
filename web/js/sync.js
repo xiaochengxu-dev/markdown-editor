@@ -140,8 +140,10 @@
     async function getKey(salt) {
       if (key) return key;
       if (!cfg.enc || !cfg.enc.enabled) return null;
-      if (!cfg.enc.passphrase) throw new Error("已开启端到端加密，但没有设置口令");
-      key = await remote.crypto.deriveKey(cfg.enc.passphrase, salt);
+      if (!cfg.enc.shell && !cfg.enc.passphrase) throw new Error("已开启端到端加密，但没有设置口令");
+      key = cfg.enc.shell
+        ? await remote.crypto.deriveShellKey(cfg.enc.credentialId || "xnote-enc", salt)
+        : await remote.crypto.deriveKey(cfg.enc.passphrase, salt);
       return key;
     }
 

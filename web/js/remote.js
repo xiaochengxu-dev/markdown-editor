@@ -891,8 +891,24 @@
     );
   }
 
+  /** 壳托管口令时的“密钥”引用：不包含口令，只记录 credential id 与盐。 */
+  function deriveShellKey(credentialId, saltB64) {
+    return {
+      shell: true,
+      credentialId: String(credentialId || "xnote-enc"),
+      salt: String(saltB64 || "")
+    };
+  }
+
   async function encrypt(key, text) {
     if (!key) return { error: "ENOKEY", message: "没有密钥：先用 deriveKey() 派生一个再加密" };
+    if (key.shell) {
+      var host = global.XMarkHost;
+      if (!host || typeof host.credentialEncrypt !== "function") {
+        throw configError("当前壳不支持密钥加密（需要 XShell bridge 0.7）");
+      }
+      return host.credentialEncrypt(key.credentialId, "passphrase", key.salt, String(text == null ? "" : text));
+    }
     var box = cryptoBox();
     if (!hasSubtle(box)) throw configError("当前环境没有 crypto.subtle，无法加密（需要安全上下文）");
     var iv = randomBytes(ENC_IV_BYTES);
@@ -903,6 +919,17 @@
   async function decrypt(key, payload) {
     if (!isEncrypted(payload)) return payload;
     if (!key) return { error: "ENOKEY", message: "没有密钥：先用 deriveKey() 派生一个再解密" };
+    if (key.shell) {
+      var host = global.XMarkHost;
+      if (!host || typeof host.credentialDecrypt !== "function") {
+        throw configError("当前壳不支持密钥解密（需要 XShell bridge 0.7）");
+      }
+      try {
+        return await host.credentialDecrypt(key.credentialId, "passphrase", key.salt, String(payload));
+      } catch (err) {
+        return { error: "EDECRYPT", message: "解密失败：密钥不匹配或密文损坏" };
+      }
+    }
     var parts = String(payload).split("\n");
     if (parts.length < 3) return payload;
     var iv;
@@ -935,6 +962,7 @@
   var cryptoApi = {
     newSalt: newSalt,
     deriveKey: deriveKey,
+    deriveShellKey: deriveShellKey,
     encrypt: encrypt,
     decrypt: decrypt,
     isEncrypted: isEncrypted

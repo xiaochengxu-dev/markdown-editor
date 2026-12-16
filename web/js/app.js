@@ -1555,6 +1555,7 @@
   var lastAutoSyncAt = 0;
   var lastSyncAt = 0;
   var HTTP_SCHEME = "http";
+  var ENC_CREDENTIAL_ID = "xnote-enc";
   /** 「不保存到本机」时，密钥只活在这个对象里：调用方通过 remoteCfg() 与磁盘上的设置合并使用。 */
   var volatileRemote = { davPass: "", cosId: "", cosKey: "", encPass: "" };
   var SECRET_FIELDS = { setDavPass: "davPass", setCosId: "cosId", setCosKey: "cosKey", setEncPass: "encPass" };
@@ -1603,6 +1604,12 @@
   }
 
   function hasRemote() { return !!remoteCfg(); }
+
+  function shellEncReady() {
+    return !!(global.XMarkHost &&
+      typeof global.XMarkHost.credentialReady === "function" &&
+      global.XMarkHost.credentialReady());
+  }
 
   /** 冲突副本是 sync.js 生成的普通文档，标题形如「原文 (冲突 20261202-1830)」——用标题识别，不额外存状态。 */
   function conflictDocs() {
@@ -1887,7 +1894,7 @@
     kind: "none",
     webdav: { scheme: "https", baseUrl: "", user: "", pass: "", root: "xnote" },
     cos: { bucket: "", region: "", prefix: "xnote", imagePrefix: "md-img", domain: "", secretId: "", secretKey: "" },
-    enc: { enabled: false, passphrase: "" },
+    enc: { enabled: false, passphrase: "", shell: false },
     remember: true,
     autoSync: false
   };
@@ -1964,7 +1971,12 @@
             '<label class="xui-toggle"><input type="checkbox" id="setEnc"' + (enc.enabled ? " checked" : "") + '><span class="xui-toggle-track"><span class="xui-toggle-knob"></span></span><span>端到端加密（远端只存密文）</span></label>',
             '<label class="xui-toggle"><input type="checkbox" id="setRemember"' + (r.remember !== false ? " checked" : "") + '><span class="xui-toggle-track"><span class="xui-toggle-knob"></span></span><span>把密钥保存在本机（关掉则仅本次会话）</span></label>',
           "</div>",
-          remoteField("setEncPass", "加密口令", enc.passphrase, { type: "password", hint: "两端要一致；丢了口令远端密文无法恢复。" }),
+          remoteField("setEncPass", "加密口令", enc.shell ? "" : enc.passphrase, {
+            type: "password",
+            hint: enc.shell
+              ? "已由壳密钥管理；留空保持不变，输入新口令会更新到壳密钥。"
+              : "两端要一致；丢了口令远端密文无法恢复。"
+          }),
         "</div>",
         '<div class="app-remote-actions">',
           '<button class="xui-btn is-sm" id="btnRemoteTest" type="button">测试连接</button>',
@@ -1995,7 +2007,7 @@
       if (state.settings && state.settings.remote && state.settings.remote.remember === false) {
         next = stripSecrets(patch);
       }
-      global.XMarkStore.saveSettings({ remote: next }).then(function (nextSettings) {
+      return global.XMarkStore.saveSettings({ remote: next }).then(function (nextSettings) {
         state.settings = nextSettings;
         paintSyncState(remoteCfg() ? "idle" : "off", remoteCfg() ? "同步" : "未配置同步");
       }).catch(function (err) {
@@ -2035,8 +2047,7 @@
       ["setCosImagePrefix", "cos", "imagePrefix"],
       ["setCosDomain", "cos", "domain"],
       ["setCosId", "cos", "secretId"],
-      ["setCosKey", "cos", "secretKey"],
-      ["setEncPass", "enc", "passphrase"]
+      ["setCosKey", "cos", "secretKey"]
     ];
     map.forEach(function (item) {
       var el = body.querySelector("#" + item[0]);
@@ -2049,6 +2060,40 @@
         saveRemote(patch);
       });
     });
+
+    var encPassEl = body.querySelector("#setEncPass");
+    if (encPassEl) {
+      encPassEl.addEventListener("change", function () {
+        var value = encPassEl.value;
+        if (!value) return;
+        var remember = !(state.settings && state.settings.remote && state.settings.remote.remember === false);
+        var currentlyShell = !!(state.settings && state.settings.remote &&
+          state.settings.remote.enc && state.settings.remote.enc.shell);
+        if (shellEncReady() && remember) {
+          global.XMarkHost.credentialSave(
+            ENC_CREDENTIAL_ID,
+            { passphrase: value },
+            "墨匣加密口令"
+          ).then(function () {
+            volatileRemote.encPass = "";
+            encPassEl.value = "";
+            return saveRemote({ enc: { passphrase: "", shell: true } });
+          }).then(function () {
+            global.XUI.ui.toast("加密口令已保存到壳密钥管理", { type: "success" });
+          }).catch(function (err) {
+            global.XUI.ui.toast("保存加密口令失败：" + (err.message || err), { type: "error" });
+          });
+          return;
+        }
+        if (currentlyShell) {
+          global.XUI.ui.toast("当前壳不支持密钥加密；口令仍由壳托管，未写入页面配置", { type: "error" });
+          encPassEl.value = "";
+          return;
+        }
+        volatileRemote.encPass = value;
+        saveRemote({ enc: { passphrase: value, shell: false } });
+      });
+    }
 
     var autoEl = body.querySelector("#setAutoSync");
     if (autoEl) {
@@ -2077,17 +2122,35 @@
         volatileRemote.davPass = state.settings.remote.webdav.pass || volatileRemote.davPass;
         volatileRemote.cosId = state.settings.remote.cos.secretId || volatileRemote.cosId;
         volatileRemote.cosKey = state.settings.remote.cos.secretKey || volatileRemote.cosKey;
-        volatileRemote.encPass = state.settings.remote.enc.passphrase || volatileRemote.encPass;
-        global.XMarkStore.saveSettings({
-          remote: {
-            remember: false,
-            webdav: { pass: "" },
-            cos: { secretId: "", secretKey: "" },
-            enc: { passphrase: "" }
-          }
+        var shellEnc = !!(state.settings.remote.enc && state.settings.remote.enc.shell);
+        if (!shellEnc) {
+          volatileRemote.encPass = state.settings.remote.enc.passphrase || volatileRemote.encPass;
+        } else {
+          volatileRemote.encPass = "";
+        }
+        var clearShell = Promise.resolve();
+        if (shellEnc && global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function") {
+          clearShell = global.XMarkHost.credentialDelete(ENC_CREDENTIAL_ID);
+        }
+        clearShell.then(function () {
+          return global.XMarkStore.saveSettings({
+            remote: {
+              remember: false,
+              webdav: { pass: "" },
+              cos: { secretId: "", secretKey: "" },
+              enc: { passphrase: "", shell: false }
+            }
+          });
         }).then(function (next) {
           state.settings = next;
-          global.XUI.ui.toast("已关闭保存：密钥只在本次会话内存里，重启后需重新填写", { type: "info", duration: 9000 });
+          global.XUI.ui.toast(
+            shellEnc
+              ? "已关闭保存：壳里的加密口令已删除，需要重新填写"
+              : "已关闭保存：密钥只在本次会话内存里，重启后需重新填写",
+            { type: "info", duration: 9000 }
+          );
+        }).catch(function (err) {
+          global.XUI.ui.toast("关闭保存失败：" + (err.message || err), { type: "error" });
         });
       });
     }
@@ -2138,12 +2201,22 @@
         }).then(function (ok) {
           if (!ok) return;
           var empty = JSON.parse(JSON.stringify(EMPTY_REMOTE));
-          global.XMarkStore.saveSettings({ remote: empty }).then(function (next) {
+          var shellEnc = !!(state.settings && state.settings.remote &&
+            state.settings.remote.enc && state.settings.remote.enc.shell);
+          var clearShell = shellEnc && global.XMarkHost && typeof global.XMarkHost.credentialDelete === "function"
+            ? global.XMarkHost.credentialDelete(ENC_CREDENTIAL_ID)
+            : Promise.resolve();
+          clearShell.then(function () {
+            return global.XMarkStore.saveSettings({ remote: empty });
+          }).then(function (next) {
             state.settings = next;
+            volatileRemote.encPass = "";
             if (kindEl) kindEl.value = "none";
             togglePanels("none");
             paintSyncState("off", "未配置同步");
             global.XUI.ui.toast("已清空远端配置", { type: "success" });
+          }).catch(function (err) {
+            global.XUI.ui.toast("清空远端配置失败：" + (err.message || err), { type: "error" });
           });
         });
       });

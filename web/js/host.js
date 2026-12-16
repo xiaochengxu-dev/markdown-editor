@@ -28,6 +28,11 @@
     { name: "fs.dir.pick", label: "选择外部文件夹（只读导入）", since: "0.2" },
     { name: "fs.readRange", label: "大文件定点读", since: "0.2" },
     { name: "win.chrome", label: "无边框窗口控制", since: "0.2" },
+    { name: "credential.save", label: "壳密钥（保存）", since: "0.7" },
+    { name: "credential.list", label: "壳密钥（列表）", since: "0.7" },
+    { name: "credential.delete", label: "壳密钥（删除）", since: "0.7" },
+    { name: "credential.encrypt", label: "壳内加密", since: "0.7" },
+    { name: "credential.decrypt", label: "壳内解密", since: "0.7" },
     // clipboard / notify 是**权限**不是能力：壳的 sys.info.caps 里没有它们，
     // 能不能用只看 granted_perms。用 perm: true 标出来，避免 has() 永远 false 造成误判。
     { name: "clipboard", label: "剪贴板（权限）", since: "0.1", perm: true },
@@ -161,6 +166,51 @@
 
   function fsMkdir(rel) {
     return call("fs.mkdir", { dir: ownGrant(), rel: rel });
+  }
+
+  /* ---------------- 页面密钥（bridge 0.7） ---------------- */
+
+  function credentialSave(id, fields, label, kind) {
+    return call("credential.save", {
+      id: id,
+      kind: kind || "note",
+      label: label || "墨匣密钥",
+      fields: fields || {}
+    }).then(function (res) { return res && res.credential ? res.credential : res; });
+  }
+
+  function credentialList() {
+    return call("credential.list", {}).then(function (res) {
+      return res && Array.isArray(res.credentials) ? res.credentials : [];
+    });
+  }
+
+  function credentialDelete(id) {
+    return call("credential.delete", { id: id });
+  }
+
+  function credentialEncrypt(id, field, salt, text) {
+    return call("credential.encrypt", {
+      id: id,
+      field: field || "passphrase",
+      salt: salt,
+      text: String(text == null ? "" : text),
+      prefix: "XNOTE-ENC1"
+    }).then(function (res) { return res && typeof res.payload === "string" ? res.payload : ""; });
+  }
+
+  function credentialDecrypt(id, field, salt, payload) {
+    return call("credential.decrypt", {
+      id: id,
+      field: field || "passphrase",
+      salt: salt,
+      payload: String(payload == null ? "" : payload),
+      prefix: "XNOTE-ENC1"
+    }).then(function (res) { return res && typeof res.text === "string" ? res.text : ""; });
+  }
+
+  function credentialReady() {
+    return has("credential.save") && has("credential.encrypt") && has("credential.decrypt");
   }
 
   /* ---------------- 外部目录（只读导入） ---------------- */
@@ -376,6 +426,13 @@
     fsStat: fsStat,
     fsRemove: fsRemove,
     fsMkdir: fsMkdir,
+    // 页面密钥（值在壳的 Windows 密钥管理器）
+    credentialSave: credentialSave,
+    credentialList: credentialList,
+    credentialDelete: credentialDelete,
+    credentialEncrypt: credentialEncrypt,
+    credentialDecrypt: credentialDecrypt,
+    credentialReady: credentialReady,
     // 外部目录（只读）
     pickDir: pickDir,
     listDir: listDir,
