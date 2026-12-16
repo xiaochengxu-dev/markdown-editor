@@ -100,6 +100,7 @@ npm test        # = node scripts/check.mjs && node scripts/verify.mjs
 | `npm run check` | `node --check` 语法门禁（`web/js/**`、`web/sw.js`、`tools/serve.mjs`、`scripts/*.mjs`） |
 | `npm run verify` | 静态站门禁（必需文件 / manifest / 图标像素 / SW 预缓存 / 无外链 / 无登录痕迹 / 相对资源） |
 | `npm test` | 上面两条串联 |
+| `npm run test:store` | XShell 配置落盘单测（零依赖）：`settings.json` 迁移、`config.json` / `secrets.json` 拆分与未知字段保留 |
 | `npm run test:sync` | 同步引擎 + 传输层测试（零依赖、离线：自带 mock WebDAV，70 条断言） |
 | `npm run test:e2e` | 浏览器端到端验收（42 条断言，含冲突副本、同步状态面板、离线首访样式；需本机 Chrome + `npm i --no-save puppeteer-core`） |
 | `npm run test:stories` | 用户故事端到端验收（可选；需本地 serve + `npm i --no-save puppeteer-core`，见 [docs/用户故事.md](docs/用户故事.md) §7） |
@@ -202,13 +203,15 @@ tools/                     serve.mjs（本地服务）· mock-webdav.mjs（测�
   ```text
   data/
   ├── library.json      文档索引（标题/时间/置顶/字数，不含正文）
-  ├── settings.json     应用设置
+  ├── config.json       XShell 固定配置：theme + app（editor/ui/非敏感 remote）
+  ├── secrets.json      页面级敏感字段（WebDAV 口令、COS SecretId/SecretKey、加密口令）
   ├── docs/<id>.md      正文：纯 Markdown，别的编辑器也能直接打开
   └── exports/          导出兜底（WebView2 拦截下载时内容不丢）
   ```
 
 - **可迁移**：导出 `.md`，或整目录复制 `docs/`；损坏时能用 `docs/*.md` 重建索引。
-- **远端是纯可选、默认零外发**：不配置「远端与同步」时，页面不会发出任何跨域请求；配置后也只在「测试连接 / 立即同步 / 开了自动同步且刚保存过」时才联网。远端地址与密钥只存本机（可关闭保存，关掉后仅本次会话内存里有效），**不会进导出文件、索引、日志或错误信息**。
+- **配置分开落盘**：XShell 模式下非敏感设置与主题在 `config.json`（壳只备份这一份），页面级敏感字段在 `secrets.json`（壳不读、不备份、不同步、不注入）；缺失时按空处理。旧的 `settings.json` 首次启动时一次性迁移，原文件归档为 `settings.migrated.json` 后移除；浏览器模式仍是原来的 IndexedDB / localStorage。
+- **远端是纯可选、默认零外发**：不配置「远端与同步」时，页面不会发出任何跨域请求；配置后也只在「测试连接 / 立即同步 / 开了自动同步且刚保存过」时才联网。远端地址与敏感字段只存本机（XShell 下敏感字段在 `secrets.json`；可关闭保存，关掉后仅本次会话内存里有效），**不会进导出文件、索引、日志或错误信息**。
 - **端到端加密可选**：开启后远端只存密文，口令丢了远端内容无法恢复——这句提示在配置页里也有。
 - **写库顺序**：先写正文再写索引——索引坏了可以重建，正文丢了没法重建。
 - **删除是显式的**：删除有 10 秒撤销；XShell 卸载会删私有目录，壳会明确提示。

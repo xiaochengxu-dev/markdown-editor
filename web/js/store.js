@@ -2,7 +2,7 @@
  *
  * 目标：一套文档模型，三种落盘方式，且用户的正文永远是**纯 Markdown 文本**。
  *
- *   XShellStore   fs.own → library.json / docs/<id>.md / settings.json / exports/
+ *   XShellStore   fs.own → library.json / docs/<id>.md / config.json / secrets.json / exports/
  *   BrowserStore  IndexedDB "xnote" v1 → kv(library,settings) + docs(meta) + bodies(content)
  *   LocalStore    localStorage（file:// 或 IndexedDB 被禁用时的兜底）
  *
@@ -204,6 +204,237 @@
     return out;
   }
 
+  /* ---------------- App 配置：config.json + secrets.json ----------------
+   *
+   * XShell 的固定配置规范（xshell/docs/应用配置规范.md）：
+   *   - 非敏感设置写入 data/config.json 的 app 里（editor / ui / 非敏感 remote）；
+   *   - 主题写入 config.json 的 theme（XUI 字段映射，由 app.js 驱动 XUI）；
+   *   - 页面级敏感字段写入同目录 secrets.json，不进 config、不被壳备份。
+   * 读取时把两份文件重新合成 normalizeSettings 认识的形状；写入时拆分回来。
+   * 旧 settings.json 只做一次性迁移：归档后移除，不留两份来源。
+   */
+
+  var CONFIG_FILE = "config.json";
+  var CONFIG_BAK_FILE = "config.json.bak";
+  var SECRETS_FILE = "secrets.json";
+  var LEGACY_SETTINGS_FILE = "settings.json";
+  var LEGACY_ARCHIVE_FILE = "settings.migrated.json";
+  var CONFIG_SCHEMA_VERSION = 1;
+  var XUI_PREFS_KEY = "xui.prefs.v1";
+
+  var THEME_MODES = ["dark", "light", "system"];
+  var THEME_SKINS = ["amber", "jade", "azure", "violet", "crimson", "slate", "custom"];
+  var THEME_DENSITIES = ["compact", "default", "comfortable"];
+  var THEME_MOTIONS = ["full", "subtle", "reduced", "none"];
+
+  // 按分隔符 / camelCase 分词后判断字段名是否敏感；这既是迁移分类器，也在读盘时做防御性清理。
+  var SECRET_KEY_TOKENS = [
+    "pass", "pwd", "passphrase", "secret", "token", "apikey", "accesskey", "privatekey",
+    "clientsecret", "credential", "credentials", "authorization", "cookie", "session", "auth", "key"
+  ];
+
+  function isPlainObject(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function cloneJson(value) {
+    return value == null ? value : JSON.parse(JSON.stringify(value));
+  }
+
+  function byteLength(text) {
+    try {
+      return new TextEncoder().encode(text).length;
+    } catch (err) {
+      return String(text).length;
+    }
+  }
+
+  function defaultTheme() {
+    return { mode: "dark", skin: "amber", customAccent: null, density: "default", motion: "full" };
+  }
+
+  function normalizeTheme(raw) {
+    var out = defaultTheme();
+    if (!isPlainObject(raw)) return out;
+    if (THEME_MODES.indexOf(raw.mode) >= 0) out.mode = raw.mode;
+    if (THEME_SKINS.indexOf(raw.skin) >= 0) out.skin = raw.skin;
+    if (typeof raw.customAccent === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.customAccent)) out.customAccent = raw.customAccent;
+    if (THEME_DENSITIES.indexOf(raw.density) >= 0) out.density = raw.density;
+    if (THEME_MOTIONS.indexOf(raw.motion) >= 0) out.motion = raw.motion;
+    return out;
+  }
+
+  /** 补齐/校验 theme 的已知字段，同时保留不认识的新字段。 */
+  function mergeThemeWithDefaults(raw) {
+    var out = isPlainObject(raw) ? cloneJson(raw) : {};
+    var norm = normalizeTheme(raw);
+    Object.keys(norm).forEach(function (key) { out[key] = norm[key]; });
+    return out;
+  }
+
+  function readLegacyThemePrefs() {
+    try {
+      if (!global.localStorage) return null;
+      var raw = global.localStorage.getItem(XUI_PREFS_KEY);
+      return raw ? safeJsonParse(raw, null) : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function isSensitiveKey(name) {
+    var tokens = String(name == null ? "" : name)
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[^A-Za-z0-9]+/g, " ")
+      .toLowerCase()
+      .split(/\s+/);
+    for (var i = 0; i < tokens.length; i += 1) {
+      var token = tokens[i];
+      if (!token) continue;
+      if (SECRET_KEY_TOKENS.indexOf(token) >= 0) return true;
+      if (token.indexOf("pass") === 0 || token.indexOf("pwd") === 0 || token.indexOf("secret") === 0) return true;
+    }
+    return false;
+  }
+
+  /** 把 remote 拆成可进 config 的部分与必须进 secrets 的部分（两层：remote.<group>.<field>）。 */
+  function splitRemoteFields(remote) {
+    var plain = {};
+    var secret = {};
+    if (!isPlainObject(remote)) return { plain: plain, secret: secret };
+    Object.keys(remote).forEach(function (key) {
+      var value = remote[key];
+      if (isSensitiveKey(key)) {
+        secret[key] = cloneJson(value);
+        return;
+      }
+      if (isPlainObject(value)) {
+        var subPlain = {};
+        var subSecret = {};
+        Object.keys(value).forEach(function (subKey) {
+          if (isSensitiveKey(subKey)) subSecret[subKey] = cloneJson(value[subKey]);
+          else subPlain[subKey] = cloneJson(value[subKey]);
+        });
+        plain[key] = subPlain;
+        if (Object.keys(subSecret).length) secret[key] = subSecret;
+      } else {
+        plain[key] = cloneJson(value);
+      }
+    });
+    return { plain: plain, secret: secret };
+  }
+
+  /** incoming 覆盖 base（同组内按字段覆盖，base 里不认识的字段保留）。 */
+  function mergeSecretGroups(base, incoming) {
+    var out = isPlainObject(base) ? cloneJson(base) : {};
+    if (!isPlainObject(incoming)) return out;
+    Object.keys(incoming).forEach(function (key) {
+      if (isPlainObject(incoming[key]) && isPlainObject(out[key])) {
+        out[key] = Object.assign({}, out[key], cloneJson(incoming[key]));
+      } else {
+        out[key] = cloneJson(incoming[key]);
+      }
+    });
+    return out;
+  }
+
+  /** 迁移/修复时用：已有非空值优先，incoming 只补空位。 */
+  function mergeSecretsFillMissing(existing, incoming) {
+    var out = isPlainObject(existing) ? cloneJson(existing) : {};
+    if (!isPlainObject(incoming)) return out;
+    Object.keys(incoming).forEach(function (key) {
+      var value = incoming[key];
+      if (isPlainObject(value)) {
+        var target = isPlainObject(out[key]) ? out[key] : {};
+        Object.keys(value).forEach(function (subKey) {
+          var current = target[subKey];
+          if (!(subKey in target) || current === "" || current == null) target[subKey] = cloneJson(value[subKey]);
+        });
+        out[key] = target;
+        return;
+      }
+      var cur = out[key];
+      if (!(key in out) || cur === "" || cur == null) out[key] = cloneJson(value);
+    });
+    return out;
+  }
+
+  /** 非敏感 remote 合并：existing 保留未知字段，next 覆盖已知字段。 */
+  function mergeRemoteFields(existing, next) {
+    var out = isPlainObject(existing) ? cloneJson(existing) : {};
+    if (!isPlainObject(next)) return out;
+    Object.keys(next).forEach(function (key) {
+      var value = next[key];
+      if (isPlainObject(value) && isPlainObject(out[key])) {
+        out[key] = Object.assign({}, out[key], cloneJson(value));
+      } else {
+        out[key] = cloneJson(value);
+      }
+    });
+    return out;
+  }
+
+  function hasAnySecret(value) {
+    if (value == null) return false;
+    if (typeof value === "string") return value.length > 0;
+    if (typeof value !== "object") return true;
+    if (Array.isArray(value)) return value.length > 0;
+    return Object.keys(value).some(function (key) {
+      if (key === "schemaVersion") return false;
+      return hasAnySecret(value[key]);
+    });
+  }
+
+  /** 把 config + secrets 合成为 normalizeSettings 的输入。 */
+  function settingsRawFromConfig(config, secrets) {
+    var app = isPlainObject(config) && isPlainObject(config.app) ? cloneJson(config.app) : {};
+    var remote = isPlainObject(app.remote) ? cloneJson(app.remote) : {};
+    var sec = isPlainObject(secrets) ? secrets : {};
+    ["webdav", "cos", "enc"].forEach(function (group) {
+      if (isPlainObject(sec[group])) remote[group] = Object.assign({}, remote[group], cloneJson(sec[group]));
+    });
+    app.remote = remote;
+    return app;
+  }
+
+  /** 旧 settings.json → app + 敏感分组。未知顶层字段进 app，未知敏感字段进 secrets 保留。 */
+  function legacySettingsParts(legacy) {
+    var app = {};
+    var secret = {};
+    if (isPlainObject(legacy.remote)) {
+      var split = splitRemoteFields(legacy.remote);
+      app.remote = split.plain;
+      secret = split.secret;
+    }
+    if (isPlainObject(legacy.editor)) app.editor = cloneJson(legacy.editor);
+    if (isPlainObject(legacy.ui)) app.ui = cloneJson(legacy.ui);
+    Object.keys(legacy).forEach(function (key) {
+      if (key === "editor" || key === "ui" || key === "remote") return;
+      if (isSensitiveKey(key)) secret[key] = cloneJson(legacy[key]);
+      else app[key] = cloneJson(legacy[key]);
+    });
+    return { app: app, secret: secret };
+  }
+
+  /** 已有 config.app 优先，旧字段只补齐空缺；子对象按字段补。 */
+  function mergeLegacyApp(existingApp, legacyApp) {
+    var out = isPlainObject(existingApp) ? cloneJson(existingApp) : {};
+    function mergeMissing(target, source) {
+      if (!isPlainObject(source)) return;
+      Object.keys(source).forEach(function (key) {
+        if (!(key in target) || target[key] == null) {
+          target[key] = cloneJson(source[key]);
+          return;
+        }
+        if (isPlainObject(target[key]) && isPlainObject(source[key])) {
+          mergeMissing(target[key], source[key]);
+        }
+      });
+    }
+    mergeMissing(out, legacyApp);
+    return out;
+  }
+
   /** 同步状态：只存「上次同步时的内容指纹」与墓碑，不进 library.json（避免和文档索引互相污染）。 */
   function emptySyncState() {
     return { v: 1, deviceId: "", lastSyncAt: 0, lastResult: null, docs: {}, tombstones: [] };
@@ -271,6 +502,304 @@
 
   XShellStore.prototype.writeJson = function (rel, value) {
     return global.XMarkHost.fsWrite(rel, JSON.stringify(value, null, 2) + "\n");
+  };
+
+  XShellStore.prototype.readTextMaybe = async function (rel) {
+    try {
+      return await global.XMarkHost.fsRead(rel);
+    } catch (err) {
+      if (err && (err.code === "ENOENT" || err.code === "EISDIR")) return null;
+      throw err;
+    }
+  };
+
+  /**
+   * 写 config / secrets。XShell 桥（0.2）没有 fs.rename，做不了真正的临时文件 + rename；
+   * 这里先写 secrets 再写 config，失败时尽力把两份恢复到写入前的内容。
+   */
+  XShellStore.prototype.commitConfig = async function (config, secrets, flags) {
+    var host = global.XMarkHost;
+    var writeConfig = !!(flags && flags.config);
+    var writeSecrets = !!(flags && flags.secrets);
+    var secretsText = writeSecrets ? JSON.stringify(secrets, null, 2) + "\n" : null;
+    var configText = writeConfig ? JSON.stringify(config, null, 2) + "\n" : null;
+    if ((configText && byteLength(configText) > 1024 * 1024) ||
+        (secretsText && byteLength(secretsText) > 1024 * 1024)) {
+      var tooBig = new Error("配置文件超过 1 MiB 上限");
+      tooBig.code = "ETOOLARGE";
+      throw tooBig;
+    }
+    var prevConfig = writeConfig ? await this.readTextMaybe(CONFIG_FILE) : null;
+    var prevSecrets = writeSecrets ? await this.readTextMaybe(SECRETS_FILE) : null;
+    var secretsStarted = false;
+    var configStarted = false;
+    try {
+      if (writeSecrets) {
+        secretsStarted = true;
+        await host.fsWrite(SECRETS_FILE, secretsText);
+      }
+      if (writeConfig) {
+        // 旧文件能解析时才用它刷新 .bak；损坏的旧内容不要覆盖掉上一份可用备份。
+        var prevParsed = prevConfig != null ? safeJsonParse(prevConfig, null) : null;
+        var prevHasSecret = isPlainObject(prevParsed) && isPlainObject(prevParsed.app) &&
+          isPlainObject(prevParsed.app.remote) && Object.keys(splitRemoteFields(prevParsed.app.remote).secret).length > 0;
+        if (isPlainObject(prevParsed) && !prevHasSecret) {
+          try { await host.fsWrite(CONFIG_BAK_FILE, prevConfig); } catch (e) { /* 备份失败不阻断主写入 */ }
+        }
+        configStarted = true;
+        await host.fsWrite(CONFIG_FILE, configText);
+      }
+    } catch (err) {
+      if (configStarted) {
+        try {
+          if (prevConfig == null) {
+            try { await host.fsRemove(CONFIG_FILE); } catch (e) { /* 原本就不存在 */ }
+          } else {
+            await host.fsWrite(CONFIG_FILE, prevConfig);
+          }
+        } catch (e2) { /* 恢复失败时保留原始错误 */ }
+      }
+      if (secretsStarted) {
+        try {
+          if (prevSecrets == null) {
+            try { await host.fsRemove(SECRETS_FILE); } catch (e) { /* 原本就不存在 */ }
+          } else {
+            await host.fsWrite(SECRETS_FILE, prevSecrets);
+          }
+        } catch (e2) { /* 恢复失败时保留原始错误 */ }
+      }
+      throw err;
+    }
+  };
+
+  /** 旧 settings.json 归档：先写一份副本，再移除原文件；写副本失败时不动原文件。 */
+  XShellStore.prototype.archiveLegacySettings = async function (legacyText) {
+    var host = global.XMarkHost;
+    var name = LEGACY_ARCHIVE_FILE;
+    var existing = await this.readTextMaybe(name);
+    if (existing != null && existing !== legacyText) {
+      name = "settings.migrated-" + Date.now() + ".json";
+      existing = await this.readTextMaybe(name);
+    }
+    if (existing !== legacyText) await host.fsWrite(name, legacyText);
+    await host.fsRemove(LEGACY_SETTINGS_FILE);
+  };
+
+  XShellStore.prototype.archiveCorruptFile = async function (rel, text) {
+    var name = String(rel).replace(/\.json$/i, "") + ".corrupt-" + Date.now() + ".json";
+    await global.XMarkHost.fsWrite(name, text);
+    return name;
+  };
+
+  /**
+   * 读取/初始化 config.json + secrets.json。
+   * - config.json 缺失：用旧 settings.json（若有）和 XUI 旧 localStorage 主题创建；
+   * - 已有 config 缺 theme / app：补齐但不丢未知字段；
+   * - config.app 里意外出现敏感字段：搬进 secrets.json 并从 config 移除；
+   * - 旧 settings.json 处理完归档并移除，避免出现两份来源。
+   */
+  XShellStore.prototype.loadConfigState = async function () {
+    var configText = await this.readTextMaybe(CONFIG_FILE);
+    var config = null;
+    var configCorrupt = false;
+    if (configText != null) {
+      config = safeJsonParse(configText, null);
+      if (!isPlainObject(config)) {
+        configCorrupt = true;
+        config = null;
+        // 先保留损坏原文件（写不进去就中止，不能静默覆盖用户数据）；再尝试上一份 .bak。
+        await this.archiveCorruptFile(CONFIG_FILE, configText);
+        var backupText = await this.readTextMaybe(CONFIG_BAK_FILE);
+        if (backupText != null) {
+          var backup = safeJsonParse(backupText, null);
+          if (isPlainObject(backup)) config = backup;
+        }
+      }
+    }
+    var legacyText = await this.readTextMaybe(LEGACY_SETTINGS_FILE);
+    var legacy = null;
+    if (legacyText != null) {
+      legacy = safeJsonParse(legacyText, null);
+      if (!isPlainObject(legacy)) legacy = null;
+    }
+    var secretsText = await this.readTextMaybe(SECRETS_FILE);
+    var secretsCorrupt = false;
+    var secrets = null;
+    if (secretsText != null) {
+      secrets = safeJsonParse(secretsText, null);
+      if (!isPlainObject(secrets)) {
+        secretsCorrupt = true;
+        secrets = {};
+        // 归档失败时不往下走：宁可让启动失败，也不能用空对象覆盖掉可能还能恢复的文件。
+        await this.archiveCorruptFile(SECRETS_FILE, secretsText);
+      } else {
+        secrets = cloneJson(secrets);
+      }
+    }
+    if (!isPlainObject(secrets)) secrets = {};
+
+    var writeConfig = configCorrupt;
+    var writeSecrets = secretsCorrupt;
+    var archiveLegacyText = null;
+
+    if (!config) {
+      config = {
+        schemaVersion: CONFIG_SCHEMA_VERSION,
+        theme: normalizeTheme(readLegacyThemePrefs()),
+        plugins: {},
+        app: {}
+      };
+      writeConfig = true;
+    } else {
+      config = cloneJson(config);
+      if (config.schemaVersion !== CONFIG_SCHEMA_VERSION) {
+        config.schemaVersion = CONFIG_SCHEMA_VERSION;
+        writeConfig = true;
+      }
+      if (!isPlainObject(config.theme)) {
+        config.theme = normalizeTheme(readLegacyThemePrefs());
+        writeConfig = true;
+      } else {
+        var mergedTheme = mergeThemeWithDefaults(config.theme);
+        if (JSON.stringify(mergedTheme) !== JSON.stringify(config.theme)) {
+          config.theme = mergedTheme;
+          writeConfig = true;
+        }
+      }
+      if (!isPlainObject(config.app)) {
+        config.app = {};
+        writeConfig = true;
+      }
+    }
+
+    if (legacyText != null) {
+      if (legacy) {
+        var parts = legacySettingsParts(legacy);
+        var beforeApp = JSON.stringify(config.app);
+        var beforeSecrets = JSON.stringify(secrets);
+        config.app = mergeLegacyApp(config.app, parts.app);
+        secrets = mergeSecretsFillMissing(secrets, parts.secret);
+        // 即使 config.json 已存在，旧文件里的缺项（尤其本地凭据）也要补进新文件；
+        // 两个合并函数都只补缺口，不覆盖 config/secrets 已有的值。
+        if (JSON.stringify(config.app) !== beforeApp) writeConfig = true;
+        if (JSON.stringify(secrets) !== beforeSecrets) writeSecrets = true;
+      }
+      // 无论这次是否合并（包括旧文件已损坏），都不该继续留在固定读取路径附近；归档后移除。
+      archiveLegacyText = legacyText;
+    }
+
+    // 防御：config 中不应有敏感值（可能是旧版本或手改写入）。搬到 secrets 并从 config 删除。
+    if (isPlainObject(config.app) && isPlainObject(config.app.remote)) {
+      var remoteSplit = splitRemoteFields(config.app.remote);
+      if (Object.keys(remoteSplit.secret).length) {
+        config.app.remote = remoteSplit.plain;
+        var beforeSecrets = JSON.stringify(secrets);
+        secrets = mergeSecretsFillMissing(secrets, remoteSplit.secret);
+        if (hasAnySecret(remoteSplit.secret) && JSON.stringify(secrets) !== beforeSecrets) writeSecrets = true;
+        writeConfig = true;
+      }
+    }
+
+    if (secrets.schemaVersion == null) secrets.schemaVersion = CONFIG_SCHEMA_VERSION;
+
+    if (writeConfig || writeSecrets) {
+      await this.commitConfig(config, secrets, { config: writeConfig, secrets: writeSecrets });
+    }
+    if (archiveLegacyText != null) {
+      try {
+        await this.archiveLegacySettings(archiveLegacyText);
+      } catch (err) {
+        global.console.warn("[store] 旧 settings.json 归档失败，暂保留原文件：", err);
+      }
+    }
+
+    this.config = config;
+    this.secrets = secrets;
+    this.theme = normalizeTheme(config.theme);
+    return { config: config, secrets: secrets };
+  };
+
+  XShellStore.prototype.enqueueConfigWrite = function (fn) {
+    var self = this;
+    var run = (self._configQueue || Promise.resolve()).then(fn, fn);
+    self._configQueue = run.then(function () {}, function () {});
+    return run;
+  };
+
+  XShellStore.prototype.saveSettingsLocked = async function (settings) {
+    var config = await this.readJson(CONFIG_FILE, null);
+    if (!isPlainObject(config)) {
+      config = isPlainObject(this.config) ? cloneJson(this.config) : {
+        schemaVersion: CONFIG_SCHEMA_VERSION,
+        theme: normalizeTheme(this.theme || readLegacyThemePrefs()),
+        plugins: {},
+        app: {}
+      };
+    } else {
+      config = cloneJson(config);
+    }
+    if (config.schemaVersion == null) config.schemaVersion = CONFIG_SCHEMA_VERSION;
+    if (!isPlainObject(config.theme)) config.theme = normalizeTheme(this.theme || readLegacyThemePrefs());
+    if (!isPlainObject(config.app)) config.app = {};
+
+    var existingSecrets = await this.readJson(SECRETS_FILE, null);
+    var secretsExisted = isPlainObject(existingSecrets);
+    var secrets = secretsExisted ? cloneJson(existingSecrets) : {};
+    var app = config.app;
+
+    // 先清掉可能残留在 config.app.remote 里的敏感字段，保证它们只走 secrets。
+    var existingPlainRemote = {};
+    if (isPlainObject(app.remote)) {
+      var existingSplit = splitRemoteFields(app.remote);
+      existingPlainRemote = existingSplit.plain;
+      secrets = mergeSecretsFillMissing(secrets, existingSplit.secret);
+    }
+
+    if (isPlainObject(settings.editor)) app.editor = cloneJson(settings.editor);
+    if (isPlainObject(settings.ui)) app.ui = cloneJson(settings.ui);
+    if (isPlainObject(settings.remote)) {
+      var nextSplit = splitRemoteFields(settings.remote);
+      app.remote = mergeRemoteFields(existingPlainRemote, nextSplit.plain);
+      // 设置里的敏感值覆盖旧 secrets（空字符串也算显式清空）。
+      secrets = mergeSecretGroups(secrets, nextSplit.secret);
+    }
+    // 其它 app 字段原样保留（未知的新版本字段不能因一次保存丢失）。
+    if (secrets.schemaVersion == null) secrets.schemaVersion = CONFIG_SCHEMA_VERSION;
+
+    var writeSecrets = secretsExisted
+      ? JSON.stringify(secrets) !== JSON.stringify(existingSecrets)
+      : hasAnySecret(secrets);
+    await this.commitConfig(config, secrets, { config: true, secrets: writeSecrets });
+    this.config = config;
+    this.secrets = secrets;
+    return { config: config, secrets: secrets };
+  };
+
+  XShellStore.prototype.saveThemeLocked = async function (theme) {
+    var config = await this.readJson(CONFIG_FILE, null);
+    if (!isPlainObject(config)) {
+      config = isPlainObject(this.config) ? cloneJson(this.config) : {
+        schemaVersion: CONFIG_SCHEMA_VERSION,
+        theme: normalizeTheme(readLegacyThemePrefs()),
+        plugins: {},
+        app: {}
+      };
+    } else {
+      config = cloneJson(config);
+    }
+    if (config.schemaVersion == null) config.schemaVersion = CONFIG_SCHEMA_VERSION;
+    if (!isPlainObject(config.theme)) config.theme = {};
+    if (!isPlainObject(config.app)) config.app = {};
+
+    var existingTheme = cloneJson(config.theme);
+    var nextTheme = mergeThemeWithDefaults(theme);
+    Object.keys(nextTheme).forEach(function (key) { existingTheme[key] = nextTheme[key]; });
+    config.theme = existingTheme;
+
+    await this.commitConfig(config, this.secrets || {}, { config: true, secrets: false });
+    this.config = config;
+    this.theme = normalizeTheme(config.theme);
+    return cloneJson(this.theme);
   };
 
   XShellStore.prototype.loadLibrary = async function () {
@@ -351,11 +880,24 @@
   };
 
   XShellStore.prototype.loadSettings = async function () {
-    return normalizeSettings(await this.readJson("settings.json", null));
+    var state = await this.loadConfigState();
+    return normalizeSettings(settingsRawFromConfig(state.config, state.secrets));
   };
 
   XShellStore.prototype.saveSettings = function (settings) {
-    return this.writeJson("settings.json", settings);
+    var self = this;
+    return this.enqueueConfigWrite(function () {
+      return self.saveSettingsLocked(settings);
+    }).then(function (state) {
+      return normalizeSettings(settingsRawFromConfig(state.config, state.secrets));
+    });
+  };
+
+  XShellStore.prototype.saveTheme = function (theme) {
+    var self = this;
+    return this.enqueueConfigWrite(function () {
+      return self.saveThemeLocked(theme);
+    });
   };
 
   XShellStore.prototype.loadSyncState = async function () {
@@ -719,11 +1261,14 @@
     get detail() { return backend ? backend.detail : ""; },
     get library() { return library; },
     get settings() { return settings; },
+    /** XShell 模式下 config.json 的 theme（已归一化）；浏览器模式为 null，主题仍由 XUI 存 localStorage。 */
+    get theme() { return backend && backend.theme ? cloneJson(backend.theme) : null; },
     get backend() { return backend; },
 
     init: init,
     uid: uid,
     normalizeSettings: normalizeSettings,
+    normalizeTheme: normalizeTheme,
     deriveTitle: deriveTitle,
     deriveExcerpt: deriveExcerpt,
     stats: stats,
@@ -864,6 +1409,12 @@
       }));
       await backend.saveSettings(settings);
       return settings;
+    },
+
+    /** 把 XUI 的当前主题写回 config.json（仅 XShell 模式；浏览器模式仍由 XUI 写 localStorage）。 */
+    saveTheme: function (theme) {
+      if (backend && typeof backend.saveTheme === "function") return backend.saveTheme(theme);
+      return Promise.resolve(null);
     },
 
     /** 同步状态（内容指纹 / 墓碑 / 设备号）：与 settings 分开存，避免每次同步都重写设置。 */

@@ -15,14 +15,36 @@
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
 <link rel="manifest" href="./manifest.webmanifest" />
 
-<!-- 主题先于样式落地，避免「先白后黑」的闪屏；XUI theme.js 之后会以同一份持久化状态覆盖 -->
+<!-- 主题先于样式落地，避免「先白后黑」的闪屏。
+     XShell 模式以注入的 config.theme 为事实源（文档开始时已可用），并镜像到 XUI 的键；
+     浏览器 / 无注入配置时仍读 localStorage。 -->
 <script>
 (function () {
   try {
-    var saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    var root = document.documentElement;
+    var modes = ["dark", "light", "system"];
+    var skins = ["amber", "jade", "azure", "violet", "crimson", "slate", "custom"];
+    var densities = ["compact", "default", "comfortable"];
+    var motions = ["full", "subtle", "reduced", "none"];
+    function pick(value, allowed) { return allowed.indexOf(value) >= 0 ? value : undefined; }
+    var saved = null;
+    var shell = window.__XSHELL__;
+    var injected = shell && shell.config && shell.config.theme;
+    if (injected && typeof injected === "object") {
+      saved = {
+        mode: pick(injected.mode, modes),
+        skin: pick(injected.skin, skins),
+        customAccent: typeof injected.customAccent === "string" && /^#[0-9a-fA-F]{6}$/.test(injected.customAccent) ? injected.customAccent : null,
+        density: pick(injected.density, densities),
+        motion: pick(injected.motion, motions)
+      };
+      if (saved.motion === "none") saved.motion = "reduced";
+      try { localStorage.setItem("xui.prefs.v1", JSON.stringify(saved)); } catch (e2) { /* 忽略 */ }
+    } else {
+      saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    }
     var mode = saved.mode === "light" || saved.mode === "dark" ? saved.mode
       : (saved.mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-    var root = document.documentElement;
     root.setAttribute("data-theme", mode);
     if (saved.skin) root.setAttribute("data-skin", saved.skin);
     if (saved.density) root.setAttribute("data-density", saved.density);

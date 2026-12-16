@@ -132,6 +132,107 @@
     return !(global.matchMedia && global.matchMedia("(prefers-color-scheme: light)").matches);
   }
 
+  /* ---------------- 主题偏好：config.theme 为 XShell 模式事实源 ----------------
+   *
+   * 注入的 window.__XSHELL__.config 在文档开始时可用：index.html 的头部脚本先把
+   * config.theme 落到 DOM 与 XUI 的本地缓存，避免闪屏；XUI 引擎本身不改（仍读写 xui.prefs.v1）。
+   * 用户切换主题后由 onChange 写回 config.json。浏览器模式继续只走 localStorage。
+   */
+
+  var savedThemeKey = "";
+
+  function defaultThemeConfig() {
+    return { mode: "dark", skin: "amber", customAccent: null, density: "default", motion: "full" };
+  }
+
+  /** config.theme → XUI 偏好；XUI 目前只有 full/subtle/reduced，把 "none" 折到 "reduced"。 */
+  function xuiPrefsFromTheme(raw) {
+    var normalize = global.XMarkStore && global.XMarkStore.normalizeTheme;
+    var theme = normalize ? normalize(raw) : Object.assign(defaultThemeConfig(), raw && typeof raw === "object" ? raw : {});
+    if (theme.motion === "none") theme.motion = "reduced";
+    return {
+      mode: theme.mode,
+      skin: theme.skin,
+      customAccent: theme.customAccent,
+      density: theme.density,
+      motion: theme.motion
+    };
+  }
+
+  function injectedConfigTheme() {
+    var shell = global.__XSHELL__;
+    var config = shell && shell.config;
+    if (!config || typeof config !== "object" || !config.theme || typeof config.theme !== "object") return null;
+    return config.theme;
+  }
+
+  function themeConfigFromXui() {
+    var t = global.XUI.theme.getState();
+    return {
+      mode: t.mode,
+      skin: t.skin,
+      customAccent: t.skin === "custom" ? t.customAccent : null,
+      density: t.density,
+      motion: t.motion
+    };
+  }
+
+  function rememberTheme(theme) {
+    var normalized = global.XMarkStore && global.XMarkStore.normalizeTheme
+      ? global.XMarkStore.normalizeTheme(theme)
+      : theme;
+    savedThemeKey = JSON.stringify(normalized);
+  }
+
+  /** 用 XUI 的现有 API 应用主题（不写 localStorage；调用方负责镜像缓存）。 */
+  function applyThemeToXui(theme) {
+    if (!global.XUI || !global.XUI.theme) return;
+    var api = global.XUI.theme;
+    var want = xuiPrefsFromTheme(theme);
+    var current = api.getState();
+    var wantAccent = api.normalizeHex(want.customAccent);
+    if (want.skin === "custom") {
+      if (wantAccent && api.normalizeHex(current.customAccent) !== wantAccent) {
+        api.setCustomAccent(wantAccent, { persist: false, broadcast: false });
+      }
+      if (api.getState().skin !== "custom") api.setSkin("custom", { persist: false, broadcast: false });
+    } else if (current.skin !== want.skin) {
+      api.setSkin(want.skin, { persist: false, broadcast: false });
+    }
+    if (current.mode !== want.mode) api.setMode(want.mode, { persist: false, broadcast: false });
+    if (current.density !== want.density) api.setDensity(want.density, { persist: false, broadcast: false });
+    if (current.motion !== want.motion) api.setMotion(want.motion, { persist: false, broadcast: false });
+    rememberTheme(want);
+  }
+
+  /** 文档开始时把注入的 config.theme 镜像到 XUI 的本地缓存，让未改动的 XUI 引擎读到同一份值。 */
+  function syncThemeMirrorFromInjectedConfig() {
+    var injected = injectedConfigTheme();
+    if (!injected) return null;
+    var prefs = xuiPrefsFromTheme(injected);
+    try {
+      if (global.localStorage) global.localStorage.setItem("xui.prefs.v1", JSON.stringify(prefs));
+    } catch (e) { /* 隐私模式 / file:// 下 localStorage 可能不可用 */ }
+    return prefs;
+  }
+
+  function persistThemeToConfig() {
+    if (!global.XMarkStore || global.XMarkStore.mode !== "xshell") return;
+    if (!global.XUI || !global.XUI.theme) return;
+    var raw = themeConfigFromXui();
+    var theme = global.XMarkStore.normalizeTheme ? global.XMarkStore.normalizeTheme(raw) : raw;
+    var key = JSON.stringify(theme);
+    if (key === savedThemeKey) return;
+    savedThemeKey = key;
+    global.XMarkStore.saveTheme(theme).catch(function (err) {
+      savedThemeKey = "";
+      global.console.warn("[app] 主题偏好写入 config.json 失败：", err);
+      if (global.XUI && global.XUI.ui) {
+        try { global.XUI.ui.toast("主题偏好保存失败：" + ((err && err.message) || err), { type: "error" }); } catch (e) { /* 忽略 */ }
+      }
+    });
+  }
+
   function formatClock(ts) {
     if (!ts) return "";
     var d = new Date(ts);
@@ -2664,6 +2765,7 @@
       global.XUI.theme.onChange(function () {
         paintThemeButton();
         syncThemeToEditor();
+        persistThemeToConfig();
       });
     }
     var onResize = debounce(function () {
@@ -2758,8 +2860,9 @@
 
   async function boot() {
     registerIcons();
+    var injectedThemePrefs = syncThemeMirrorFromInjectedConfig();
     global.XUI.init({
-      theme: { mode: "dark", skin: "amber", density: "default", motion: "full" },
+      theme: injectedThemePrefs || { mode: "dark", skin: "amber", density: "default", motion: "full" },
       i18n: { defaultLocale: "zh-CN" }
     });
     paintHost();
@@ -2770,6 +2873,14 @@
       paintHost();
       paintStorage();
       state.settings = global.XMarkStore.settings;
+      // config.theme 是 XShell 模式的事实源；读盘（含迁移）完成后把最终值同步进 XUI。
+      var storedTheme = global.XMarkStore.theme;
+      if (storedTheme) {
+        if (global.XMarkStore.mode === "xshell") applyThemeToXui(storedTheme);
+        rememberTheme(xuiPrefsFromTheme(storedTheme));
+      } else {
+        rememberTheme(themeConfigFromXui());
+      }
       setupLibrary();
       bindOutlineClicks();
       bindEvents();

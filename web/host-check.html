@@ -188,7 +188,7 @@
       <section class="xui-card hc-notes" aria-labelledby="notesTitle">
         <h2 id="notesTitle">探针边界</h2>
         <ul class="hc-note-list">
-          <li><code>fs.own</code> 的建目录 / 写 / 读 / 删只发生在应用私有目录的 <code>selfcheck/</code> 下，结束时清理；不碰 <code>docs/</code>、<code>library.json</code> 与 <code>settings.json</code>。</li>
+<li><code>fs.own</code> 的建目录 / 写 / 读 / 删只发生在应用私有目录的 <code>selfcheck/</code> 下，结束时清理；不碰 <code>docs/</code>、<code>library.json</code>、<code>config.json</code> 与 <code>secrets.json</code>。</li>
           <li>外部目录（<code>fs.dir.pick</code>）只读：只列出条目，不回写原目录；原文件不会被修改。</li>
           <li>窗口控制只展示能力，<b>不会真的最小化或关闭窗口</b>；通知只检查权限，不会主动弹权限框。</li>
           <li>带 <code>?mock=xshell&amp;perms=all</code> 的地址会启用模拟壳（只在开发 / 自检时用）：数据落在浏览器 localStorage，刷新不丢、换浏览器丢。</li>
@@ -226,14 +226,35 @@
   <p style="padding:24px;color:var(--text-1)">能力自检需要 JavaScript：探测结果与错误码都在本页脚本里生成。</p>
 </noscript>
 
-<!-- ── 主题先于样式落地，避免「先白后黑」；与 index.html 同一份偏好键 ──────── -->
+<!-- ── 主题先于样式落地，避免「先白后黑」；与 index.html 同一份偏好键。
+     XShell 模式优先注入的 config.theme，其余情况读 XUI 的 localStorage 键 ── -->
 <script>
 (function () {
   try {
-    var saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    var root = document.documentElement;
+    var modes = ["dark", "light", "system"];
+    var skins = ["amber", "jade", "azure", "violet", "crimson", "slate", "custom"];
+    var densities = ["compact", "default", "comfortable"];
+    var motions = ["full", "subtle", "reduced", "none"];
+    function pick(value, allowed) { return allowed.indexOf(value) >= 0 ? value : undefined; }
+    var saved = null;
+    var shell = window.__XSHELL__;
+    var injected = shell && shell.config && shell.config.theme;
+    if (injected && typeof injected === "object") {
+      saved = {
+        mode: pick(injected.mode, modes),
+        skin: pick(injected.skin, skins),
+        customAccent: typeof injected.customAccent === "string" && /^#[0-9a-fA-F]{6}$/.test(injected.customAccent) ? injected.customAccent : null,
+        density: pick(injected.density, densities),
+        motion: pick(injected.motion, motions)
+      };
+      if (saved.motion === "none") saved.motion = "reduced";
+      try { localStorage.setItem("xui.prefs.v1", JSON.stringify(saved)); } catch (e2) { /* 忽略 */ }
+    } else {
+      saved = JSON.parse(localStorage.getItem("xui.prefs.v1") || "null") || {};
+    }
     var mode = saved.mode === "light" || saved.mode === "dark" ? saved.mode
       : (saved.mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-    var root = document.documentElement;
     root.setAttribute("data-theme", mode);
     if (saved.skin) root.setAttribute("data-skin", saved.skin);
     if (saved.density) root.setAttribute("data-density", saved.density);

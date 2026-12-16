@@ -9,6 +9,7 @@
 
 ```powershell
 npm test        # = node scripts/check.mjs && node scripts/verify.mjs（语法门禁 + 静态站门禁）
+npm run test:store  # 改 store / settings 时：XShell config.json + secrets.json 拆分与迁移单测
 ```
 
 `package.json` 只是脚本入口，**没有构建**：`web/` 原样发布到线上。

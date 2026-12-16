@@ -70,8 +70,8 @@
 | `sys.info` | 判定宿主、壳版本、桥版本、已批权限、私有目录 grant、`window.__XSHELL__.chrome` | 会话内（基线） | 视为浏览器；存储走 IndexedDB，状态栏标「浏览器」 |
 | `fs.dirs` | 找到 `source === "own"` 的 grant（`apps/<app_id>/data`） | 基线 `fs.own` | 视为壳异常：**降级 IndexedDB 并在状态栏标明**，不静默丢数据 |
 | `fs.list` | 列文档目录、扫描 `docs/` 重建索引、列出 `exports/` | `fs.own` | 库初始化失败：显示错误码 + 重试，不进入「空库」假象 |
-| `fs.read` | 读 `library.json` / `docs/<id>.md` / `settings.json`（≤32MB/次） | `fs.own` | 单篇读失败：该文档标记「读取失败」，其它文档照常 |
-| `fs.write` | 写正文 → 再写 `library.json`（先正文后索引） | `fs.own` | 状态栏「保存失败（重试）」+ Toast 说明 code；不阻塞继续编辑 |
+| `fs.read` | 读 `library.json` / `docs/<id>.md` / `config.json` / `secrets.json`（≤32MB/次） | `fs.own` | 单篇读失败：该文档标记「读取失败」，其它文档照常 |
+| `fs.write` | 写正文 → 再写 `library.json`（先正文后索引）；设置写入 `config.json` / `secrets.json` | `fs.own` | 状态栏「保存失败（重试）」+ Toast 说明 code；不阻塞继续编辑 |
 | `fs.stat` | 判断文件/目录是否存在、重建索引时取大小 | `fs.own` | 不存在按「首次运行」处理；其它错误按失败上报 |
 | `fs.mkdir` | 首次运行时建 `docs/`、`exports/` | `fs.own` | 建目录失败：该功能降级（例如导出只下载、不写 `exports/`），并提示 code |
 | `fs.remove` | 删除文档、清理 `exports/`、撤销窗口后的补偿清理 | `fs.own` | 删除失败：文档保留 + Toast；不假装已删 |
@@ -99,7 +99,9 @@
 ```text
 <DataRoot>/apps/<app_id>/data/          # fs.own 的授权根（grant_id）
 ├── library.json                         # 文档索引（DocMeta[]，不含正文）
-├── settings.json                        # 应用设置（字号/行宽/自动保存/默认模式/主题偏好）
+├── config.json                          # XShell 固定配置：schemaVersion/theme/plugins/app（非敏感设置）
+├── config.json.bak                      # 上一份可解析 config.json 的备份（每次覆盖前刷新）
+├── secrets.json                         # 页面级敏感字段（WebDAV 口令/COS SecretId·SecretKey/加密口令）
 ├── docs/
 │   ├── d-<时间戳36><随机>.md            # 纯 Markdown 正文，可直接被别的编辑器打开
 │   └── ...
@@ -112,11 +114,40 @@
 |---|---|---|
 | `library.json` | `{ version: 1, docs: DocMeta[], lastOpenId }`；`DocMeta` 只有 id/title/时间戳/pinned/words | 新建、重命名、删除、置顶、每次保存后（在正文之后写） |
 | `docs/<id>.md` | 纯 Markdown，UTF-8，无 BOM | 输入停止 800ms 的自动保存、`Ctrl+S`、失焦、`visibilitychange`、关窗前 |
-| `settings.json` | 应用设置；XUI 自己的外观偏好仍在 XUI 的键里，不混用 | 设置项变化时 |
+| `config.json` | `{ schemaVersion: 1, theme, plugins, app }`；`app` 放 `editor` / `ui` / 非敏感 `remote`，`theme` 对齐 XUI 四轴；未知字段原样保留 | 设置项或主题变化时 |
+| `secrets.json` | 页面级敏感字段：`webdav.pass`、`cos.secretId` / `cos.secretKey`、`enc.passphrase`（含未知敏感字段）；**不进 config、壳不读、不备份、不同步、不注入** | 敏感字段变化时 |
+| `config.json.bak` | 上一次可解析的 config.json；写入前刷新，损坏时用于恢复 | 覆盖 config.json 前 |
+| `settings.migrated.json` | 旧 `settings.json` 的一次性迁移归档（存在过旧文件时才会出现） | 迁移完成后 |
 | `exports/<name>` | 导出副本 | 每次导出（成功后再写，失败不影响下载） |
 
 **写库顺序：先正文，后索引。** 正文写失败时索引不变（旧内容仍在）；索引写失败时正文已落盘，
 下次启动扫描 `docs/` 可以按文件名重建标题。反过来（先索引后正文）会留下「列表里有、正文是空」的坏状态。
+
+**设置落盘（2026-12-16 起）**：
+
+- 读盘时把 `config.json` 的 `app` 与 `secrets.json` 重新合成 `normalizeSettings` 需要的对象，UI 与
+  `remote.js` 的调用方不感知拆分；`secrets.json` 缺失或损坏时按空 / 未配置处理。
+- 写盘时非敏感字段进 `config.app`，敏感字段进 `secrets.json`。写入只覆盖自己认识的字段，**保留未知字段**
+  （顶层、`app`、`theme`、`remote`、`secrets` 都不整份重写）；如果 `config` 里意外出现敏感字段，
+  读盘时会搬进 `secrets.json` 并从 `config` 移除。
+- 主题：`config.theme` 是 XShell 模式的事实源。`index.html` 头部脚本在文档开始时直接读注入的
+  `window.__XSHELL__.config.theme` 落到 DOM 并镜像到 XUI 的 `xui.prefs.v1`，避免闪屏；之后 XUI
+  引擎照旧读自己的键，用户切换主题后由应用写回 `config.theme`。浏览器模式仍只走 localStorage。
+- 迁移：`config.json` 缺失时读旧 `settings.json`（主题还读旧 `xui.prefs.v1`），拆分写入
+  `config.json` + `secrets.json`；旧文件先原样归档为 `settings.migrated.json` 再移除，不留两份来源。
+`config.json` 已存在时仍会从旧文件补齐缺失字段（深合并，只补空缺、不覆盖已有值）和缺失凭据，
+然后把旧文件归档；损坏的旧文件也会归档。
+  未知顶层字段归入 `app`，未知敏感字段归入 `secrets.json`。
+- 损坏恢复：`config.json` 不是合法 JSON 时，先归档为 `config.corrupt-<时间戳>.json`，再尝试用
+  `config.json.bak` 恢复；`secrets.json` 损坏时先归档为 `secrets.corrupt-<时间戳>.json` 再按空处理。
+  不会静默用默认值覆盖用户数据。
+- **原子性限制**：XShell 桥（0.2）没有 `fs.rename`，无法做「临时文件 + rename」。当前实现按
+  `secrets.json` → `config.json` 顺序写，失败时尽力回滚并保留 `config.json.bak`；这是尽力而为，
+  不是强原子保证。
+- 主题映射限制：config 的 `motion` 允许 `none`，而本轮不改的 XUI 引擎只认 `full` / `subtle` / `reduced`，
+  启动时 `none` 按 `reduced` 应用；若此后改了别的主题轴再写回，`motion` 会落成 `reduced`。
+- 因为 `config.theme.motion` 被当作 XShell 模式的显式偏好，XUI 不再用系统 `prefers-reduced-motion`
+  覆盖它；需要跟随减弱动效时把 `motion` 设为 `reduced`。
 
 **重建索引**：`library.json` 缺失/损坏但 `docs/*.md` 存在时，按文件名派生标题重建，
 并在状态栏提示「已从 docs/ 重建索引（N 篇）」。重建只做一次，不覆盖用户后来的改名。
@@ -127,7 +158,7 @@
 |---|---|---|---|
 | 浏览器 / PWA | IndexedDB `xnote` v1 `kv(library)` | IndexedDB `bodies` | `kv(settings)` |
 | `file://` | localStorage | localStorage | localStorage |
-| XShell | `library.json` | `docs/<id>.md` | `settings.json` |
+| XShell | `library.json` | `docs/<id>.md` | `config.json`（非敏感 + 主题）+ `secrets.json`（敏感） |
 
 ---
 
